@@ -1,0 +1,174 @@
+import { NextResponse } from "next/server";
+import { db, generateId } from "@/lib/db";
+import { extractYouTubeId, getSessionFromCookies } from "@/lib/security";
+import type { Question } from "@/lib/types";
+
+export async function GET(
+  _request: Request,
+  context: { params: Promise<{ id: string }> }
+) {
+  try {
+    const session = await getSessionFromCookies();
+    if (!session) {
+      return NextResponse.json({ error: "Chưa đăng nhập." }, { status: 401 });
+    }
+    const user = await db.findUserById(session.userId);
+    if (!user || user.mustChangePassword) {
+      return NextResponse.json(
+        { error: "Vui lòng hoàn tất đổi mật khẩu trước khi học." },
+        { status: 403 }
+      );
+    }
+
+    const { id } = await context.params;
+    const lesson = await db.getLessonById(id);
+    if (!lesson || (!lesson.published && user.role !== "lecturer")) {
+      return NextResponse.json({ error: "Không tìm thấy bài giảng." }, { status: 404 });
+    }
+
+    const questions = await db.listQuestionsByLesson(id);
+    const { pptxFileData, ...safeLesson } = lesson;
+
+    if (user.role === "lecturer") {
+      return NextResponse.json({
+        lesson: { ...safeLesson, hasPptxDownload: Boolean(pptxFileData) },
+        questions,
+      });
+    }
+
+    // STRICT STUDENT ISOLATION: Only fetch this student's own attempts & progress
+    const [myAttempts, myProgress] = await Promise.all([
+      db.listStudentAttempts(user.id, id),
+      db.getStudentLessonProgress(user.id, id),
+    ]);
+
+    const answeredQuestionIds = new Set(myAttempts.map((a) => a.questionId));
+
+    // Hide correctOptionIndex & explanation for unanswered questions so students cannot inspect answers in network payload
+    const sanitizedQuestions = questions.map((q) => {
+      if (answeredQuestionIds.has(q.id)) {
+        return q;
+      }
+      return {
+        ...q,
+        correctOptionIndex: -1,
+        explanation: "",
+      };
+    });
+
+    return NextResponse.json({
+      lesson: { ...safeLesson, hasPptxDownload: Boolean(pptxFileData) },
+      questions: sanitizedQuestions,
+      myAttempts,
+      myProgress,
+    });
+  } catch (err) {
+    console.error("[GET /api/lessons/[id]]", err);
+    return NextResponse.json({ error: "Không thể tải chi tiết bài giảng." }, { status: 500 });
+  }
+}
+
+export async function PUT(
+  request: Request,
+  context: { params: Promise<{ id: string }> }
+) {
+  try {
+    const session = await getSessionFromCookies();
+    if (!session || session.role !== "lecturer") {
+      return NextResponse.json({ error: "Không có quyền chỉnh sửa." }, { status: 403 });
+    }
+
+    const { id } = await context.params;
+    const existing = await db.getLessonById(id);
+    if (!existing) {
+      return NextResponse.json({ error: "Không tìm thấy bài giảng." }, { status: 404 });
+    }
+
+    const body = await request.json();
+    let youtubeId = existing.youtubeId;
+    let youtubeUrl = existing.youtubeUrl;
+
+    if (existing.type === "youtube" && body.youtubeUrl) {
+      const parsed = extractYouTubeId(String(body.youtubeUrl));
+      if (!parsed) {
+        return NextResponse.json({ error: "Đường link YouTube không hợp lệ." }, { status: 400 });
+      }
+      youtubeId = parsed;
+      youtubeUrl = String(body.youtubeUrl).trim();
+    }
+
+    const updatedLesson = {
+      ...existing,
+      title: body.title ? String(body.title).trim() : existing.title,
+      chapter: body.chapter ? String(body.chapter).trim() : existing.chapter,
+      description:
+        body.description !== undefined ? String(body.description).trim() : existing.description,
+      youtubeUrl,
+      youtubeId,
+      attendancePoints:
+        body.attendancePoints !== undefined
+          ? Number(body.attendancePoints)
+          : existing.attendancePoints,
+      penaltyPoints:
+        body.penaltyPoints !== undefined ? Number(body.penaltyPoints) : existing.penaltyPoints,
+      defaultTimeoutSeconds:
+        body.defaultTimeoutSeconds !== undefined
+          ? Math.max(5, Math.min(60, Number(body.defaultTimeoutSeconds)))
+          : existing.defaultTimeoutSeconds,
+      published: body.published !== undefined ? Boolean(body.published) : existing.published,
+      updatedAt: new Date().toISOString(),
+    };
+
+    let updatedQuestions: Question[] | undefined;
+    if (Array.isArray(body.questions)) {
+      updatedQuestions = body.questions
+        .filter((q: Question) => q.prompt?.trim() && Array.isArray(q.options))
+        .map((q: Question, idx: number) => ({
+          id: q.id || generateId("q"),
+          lessonId: id,
+          orderIndex: idx + 1,
+          prompt: String(q.prompt).trim(),
+          options: q.options.map((o) => String(o || "").trim()),
+          correctOptionIndex: Math.max(
+            0,
+            Math.min(q.options.length - 1, Number(q.correctOptionIndex || 0))
+          ),
+          explanation: String(q.explanation || "").trim(),
+          triggerTimeSeconds:
+            existing.type === "youtube"
+              ? Math.max(3, Number(q.triggerTimeSeconds ?? (idx + 1) * 15))
+              : null,
+          timeLimitSeconds: Math.max(
+            5,
+            Math.min(60, Number(q.timeLimitSeconds || updatedLesson.defaultTimeoutSeconds || 8))
+          ),
+          points: Number(q.points || 2),
+          penaltyPoints: Number(q.penaltyPoints ?? updatedLesson.penaltyPoints),
+        }));
+    }
+
+    await db.updateLesson(updatedLesson, updatedQuestions);
+    return NextResponse.json({ ok: true, lesson: { ...updatedLesson, pptxFileData: undefined } });
+  } catch (err) {
+    console.error("[PUT /api/lessons/[id]]", err);
+    return NextResponse.json({ error: "Không thể cập nhật bài giảng." }, { status: 500 });
+  }
+}
+
+export async function DELETE(
+  _request: Request,
+  context: { params: Promise<{ id: string }> }
+) {
+  try {
+    const session = await getSessionFromCookies();
+    if (!session || session.role !== "lecturer") {
+      return NextResponse.json({ error: "Chỉ giảng viên được phép xóa bài giảng." }, { status: 403 });
+    }
+    const { id } = await context.params;
+    await db.deleteLesson(id);
+    return NextResponse.json({ ok: true });
+  } catch (err) {
+    console.error("[DELETE /api/lessons/[id]]", err);
+    return NextResponse.json({ error: "Không thể xóa bài giảng." }, { status: 500 });
+  }
+}

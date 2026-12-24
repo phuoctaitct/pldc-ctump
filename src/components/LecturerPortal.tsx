@@ -1,0 +1,1911 @@
+"use client";
+
+import React, { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  AlertCircle,
+  BookOpen,
+  CheckCircle2,
+  ClipboardCheck,
+  ClipboardCopy,
+  CloudUpload,
+  Download,
+  FileSpreadsheet,
+  FileText,
+  Filter,
+  Gamepad2,
+  HelpCircle,
+  KeyRound,
+  LogOut,
+  MessageCircle,
+  MessageSquare,
+  PlayCircle,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  Search,
+  Send,
+  Settings,
+  Trash2,
+  Upload,
+  UserPlus,
+  Users,
+  Video,
+} from "lucide-react";
+import { BrandHeader } from "./BrandHeader";
+import { DropdownMenuBar, type DropdownGroup } from "./DropdownMenuBar";
+import { ClassroomGameLecturer } from "./ClassroomGameLecturer";
+import { ExamLecturerManager } from "./ExamLecturerManager";
+import { ClassroomChatPanel } from "./ClassroomChatPanel";
+import type {
+  Lesson,
+  PublicUser,
+  StudentQuestion,
+  SystemSettings,
+} from "@/lib/types";
+import type { AttendanceExportRow } from "@/lib/google-sheet";
+
+type LecturerView =
+  | "lessons_list"
+  | "upload_pptx"
+  | "upload_youtube"
+  | "classroom_games"
+  | "exams_manage"
+  | "attendance_table"
+  | "students_manage"
+  | "students_import"
+  | "google_sheet"
+  | "chat_online"
+  | "qna_manage"
+  | "account_password";
+
+interface DraftQuestion {
+  prompt: string;
+  options: [string, string, string, string];
+  correctOptionIndex: number;
+  explanation: string;
+  triggerTimeSeconds: number;
+  timeLimitSeconds: number;
+  points: number;
+  penaltyPoints: number;
+}
+
+function createEmptyQuestion(idx: number, defaultTime = 8): DraftQuestion {
+  return {
+    prompt: "",
+    options: ["", "", "", ""],
+    correctOptionIndex: 0,
+    explanation: "",
+    triggerTimeSeconds: (idx + 1) * 15,
+    timeLimitSeconds: defaultTime,
+    points: 2,
+    penaltyPoints: 2,
+  };
+}
+
+interface LecturerPortalProps {
+  user: PublicUser;
+  onUserUpdated: (user: PublicUser) => void;
+  onLogout: () => void;
+}
+
+export function LecturerPortal({
+  user,
+  onUserUpdated,
+  onLogout,
+}: LecturerPortalProps) {
+  const [activeView, setActiveView] = useState<LecturerView>("lessons_list");
+
+  // Lessons data & filters
+  const [lessons, setLessons] = useState<
+    Array<Lesson & { slideCount: number; questionCount: number; hasPptxDownload?: boolean }>
+  >([]);
+  const [chapters, setChapters] = useState<string[]>([]);
+  const [lessonSearch, setLessonSearch] = useState("");
+  const [lessonTypeFilter, setLessonTypeFilter] = useState<"all" | "youtube" | "pptx">("all");
+  const [lessonChapterFilter, setLessonChapterFilter] = useState("all");
+
+  // Create Lesson Form (PPTX & YouTube)
+  const [formTitle, setFormTitle] = useState("");
+  const [formChapter, setFormChapter] = useState("Chương 1: Đại cương Nhà nước & Pháp luật");
+  const [formDescription, setFormDescription] = useState("");
+  const [formYoutubeUrl, setFormYoutubeUrl] = useState("");
+  const [formPptxFile, setFormPptxFile] = useState<File | null>(null);
+  const [formAttendancePoints, setFormAttendancePoints] = useState(10);
+  const [formPenaltyPoints, setFormPenaltyPoints] = useState(2);
+  const [formDefaultTimeout, setFormDefaultTimeout] = useState(8);
+  const [draftQuestions, setDraftQuestions] = useState<DraftQuestion[]>([
+    createEmptyQuestion(0, 8),
+    createEmptyQuestion(1, 8),
+    createEmptyQuestion(2, 8),
+    createEmptyQuestion(3, 8),
+  ]);
+  const [submittingLesson, setSubmittingLesson] = useState(false);
+  const [lessonFeedback, setLessonFeedback] = useState<{
+    type: "ok" | "err";
+    text: string;
+  } | null>(null);
+
+  // Students & Attendance data
+  const [students, setStudents] = useState<
+    Array<PublicUser & { attendance: AttendanceExportRow | null }>
+  >([]);
+  const [classes, setClasses] = useState<string[]>([]);
+  const [studentSearch, setStudentSearch] = useState("");
+  const [classFilter, setClassFilter] = useState("all");
+  const [attendanceRows, setAttendanceRows] = useState<AttendanceExportRow[]>([]);
+  const [onlyPenalized, setOnlyPenalized] = useState(false);
+
+  // Add/Import Student
+  const [newStEmail, setNewStEmail] = useState("");
+  const [newStName, setNewStName] = useState("");
+  const [newStClass, setNewStClass] = useState("KTYS K50");
+  const [bulkText, setBulkText] = useState(
+    "2453110099@student.ctump.edu.vn, Nguyễn Văn A, KTYS K50"
+  );
+  const [rosterFile, setRosterFile] = useState<File | null>(null);
+  const [uploadingRoster, setUploadingRoster] = useState(false);
+  const [studentNotice, setStudentNotice] = useState<string | null>(null);
+  const [onlineCount, setOnlineCount] = useState<number>(1);
+
+  // Presence heartbeat every 25s so lecturer sees live Online students count
+  useEffect(() => {
+    const ping = () => {
+      fetch("/api/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ heartbeatOnly: true }),
+      })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d) => {
+          if (d && typeof d.onlineCount === "number") setOnlineCount(d.onlineCount);
+        })
+        .catch(() => {});
+    };
+    ping();
+    const timer = setInterval(ping, 25000);
+    return () => clearInterval(timer);
+  }, []);
+
+  // Google Sheet Settings
+  const [settings, setSettings] = useState<SystemSettings | null>(null);
+  const [appsScriptCode, setAppsScriptCode] = useState("");
+  const [sheetUrl, setSheetUrl] = useState("");
+  const [sheetAutoSync, setSheetAutoSync] = useState(false);
+  const [sheetStatus, setSheetStatus] = useState<{ type: "ok" | "err"; text: string } | null>(
+    null
+  );
+  const [syncingSheet, setSyncingSheet] = useState(false);
+  const [copiedScript, setCopiedScript] = useState(false);
+
+  // Q&A management
+  const [qnaList, setQnaList] = useState<StudentQuestion[]>([]);
+  const [qnaSearch, setQnaSearch] = useState("");
+  const [qnaFilter, setQnaFilter] = useState("all");
+  const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({});
+
+  // Change password
+  const [currPw, setCurrPw] = useState("");
+  const [newPw, setNewPw] = useState("");
+  const [confirmPw, setConfirmPw] = useState("");
+  const [pwMsg, setPwMsg] = useState<{ type: "ok" | "err"; text: string } | null>(null);
+
+  const loadLessons = useCallback(async () => {
+    const params = new URLSearchParams();
+    if (lessonSearch.trim()) params.set("search", lessonSearch.trim());
+    if (lessonTypeFilter !== "all") params.set("type", lessonTypeFilter);
+    if (lessonChapterFilter !== "all") params.set("chapter", lessonChapterFilter);
+    const res = await fetch(`/api/lessons?${params.toString()}`);
+    if (res.ok) {
+      const data = await res.json();
+      setLessons(data.lessons || []);
+      setChapters(data.chapters || []);
+    }
+  }, [lessonSearch, lessonTypeFilter, lessonChapterFilter]);
+
+  const loadStudents = useCallback(async () => {
+    const params = new URLSearchParams();
+    if (studentSearch.trim()) params.set("search", studentSearch.trim());
+    if (classFilter !== "all") params.set("className", classFilter);
+    const res = await fetch(`/api/lecturer/students?${params.toString()}`);
+    if (res.ok) {
+      const data = await res.json();
+      setStudents(data.students || []);
+      setClasses(data.classes || []);
+    }
+  }, [studentSearch, classFilter]);
+
+  const loadAttendance = useCallback(async () => {
+    const res = await fetch("/api/lecturer/attendance");
+    if (res.ok) {
+      const data = await res.json();
+      setAttendanceRows(data.rows || []);
+    }
+  }, []);
+
+  const loadGoogleSheetSettings = useCallback(async () => {
+    const res = await fetch("/api/lecturer/google-sheet");
+    if (res.ok) {
+      const data = await res.json();
+      setSettings(data.settings);
+      setSheetUrl(data.settings?.googleSheetWebhookUrl || "");
+      setSheetAutoSync(Boolean(data.settings?.googleSheetAutoSync));
+      setAppsScriptCode(data.appsScriptTemplate || "");
+    }
+  }, []);
+
+  const loadQna = useCallback(async () => {
+    const params = new URLSearchParams();
+    if (qnaSearch.trim()) params.set("search", qnaSearch.trim());
+    if (qnaFilter !== "all") params.set("status", qnaFilter);
+    const res = await fetch(`/api/qna?${params.toString()}`);
+    if (res.ok) {
+      const data = await res.json();
+      setQnaList(data.items || []);
+    }
+  }, [qnaSearch, qnaFilter]);
+
+  useEffect(() => {
+    void loadLessons();
+  }, [loadLessons]);
+
+  useEffect(() => {
+    void loadStudents();
+    void loadAttendance();
+  }, [loadStudents, loadAttendance]);
+
+  useEffect(() => {
+    void loadGoogleSheetSettings();
+    void loadQna();
+  }, [loadGoogleSheetSettings, loadQna]);
+
+  const pendingQnaCount = useMemo(
+    () => qnaList.filter((q) => q.status === "pending").length,
+    [qnaList]
+  );
+
+  const filteredAttendance = useMemo(() => {
+    const q = studentSearch.trim().toLowerCase();
+    return attendanceRows.filter((r) => {
+      if (classFilter !== "all" && r.className !== classFilter) return false;
+      if (onlyPenalized && r.totalPenalty <= 0) return false;
+      if (q) {
+        const hay = `${r.studentCode} ${r.fullName} ${r.email} ${r.className}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [attendanceRows, studentSearch, classFilter, onlyPenalized]);
+
+  const resetLessonForm = (count = 4) => {
+    setFormTitle("");
+    setFormDescription("");
+    setFormYoutubeUrl("");
+    setFormPptxFile(null);
+    setLessonFeedback(null);
+    setDraftQuestions(
+      Array.from({ length: count }, (_, i) => createEmptyQuestion(i, formDefaultTimeout))
+    );
+  };
+
+  const handleCreateLesson = async (e: React.FormEvent, type: "pptx" | "youtube") => {
+    e.preventDefault();
+    setLessonFeedback(null);
+    const validQs = draftQuestions.filter(
+      (q) => q.prompt.trim() && q.options.filter((o) => o.trim()).length >= 2
+    );
+    if (validQs.length === 0) {
+      setLessonFeedback({
+        type: "err",
+        text: "Vui lòng nhập ít nhất 1 câu hỏi kèm đáp án để chấm điểm chuyên cần.",
+      });
+      return;
+    }
+
+    setSubmittingLesson(true);
+    try {
+      let res: Response;
+      if (type === "pptx") {
+        if (!formPptxFile) {
+          setLessonFeedback({ type: "err", text: "Vui lòng chọn tệp bài giảng .pptx." });
+          setSubmittingLesson(false);
+          return;
+        }
+        const fd = new FormData();
+        fd.set("type", "pptx");
+        fd.set("title", formTitle);
+        fd.set("chapter", formChapter);
+        fd.set("description", formDescription);
+        fd.set("attendancePoints", String(formAttendancePoints));
+        fd.set("penaltyPoints", String(formPenaltyPoints));
+        fd.set("defaultTimeoutSeconds", String(formDefaultTimeout));
+        fd.set("pptxFile", formPptxFile);
+        fd.set("questions", JSON.stringify(validQs));
+        res = await fetch("/api/lessons", { method: "POST", body: fd });
+      } else {
+        res = await fetch("/api/lessons", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            type: "youtube",
+            title: formTitle,
+            chapter: formChapter,
+            description: formDescription,
+            youtubeUrl: formYoutubeUrl,
+            attendancePoints: formAttendancePoints,
+            penaltyPoints: formPenaltyPoints,
+            defaultTimeoutSeconds: formDefaultTimeout,
+            questions: validQs,
+          }),
+        });
+      }
+
+      const data = await res.json();
+      if (!res.ok) {
+        setLessonFeedback({ type: "err", text: data.error || "Không thể tạo bài giảng." });
+      } else {
+        setLessonFeedback({
+          type: "ok",
+          text:
+            type === "pptx"
+              ? `Đã tải lên thành công bài giảng PPTX (${data.lesson.slideCount} slides) cùng ${validQs.length} câu hỏi!`
+              : `Đã thêm thành công video YouTube cùng ${validQs.length} mốc câu hỏi tương tác!`,
+        });
+        await loadLessons();
+        resetLessonForm(4);
+      }
+    } catch {
+      setLessonFeedback({ type: "err", text: "Lỗi kết nối khi lưu bài giảng." });
+    } finally {
+      setSubmittingLesson(false);
+    }
+  };
+
+  const handleDeleteLesson = async (id: string, title: string) => {
+    if (!window.confirm(`Xác nhận xóa bài giảng "${title}"?`)) return;
+    const res = await fetch(`/api/lessons/${id}`, { method: "DELETE" });
+    if (res.ok) {
+      await loadLessons();
+      await loadAttendance();
+    }
+  };
+
+  const handleAddSingleStudent = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setStudentNotice(null);
+    const res = await fetch("/api/lecturer/students", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        email: newStEmail,
+        fullName: newStName,
+        className: newStClass,
+      }),
+    });
+    const data = await res.json();
+    if (res.ok && data.createdCount > 0) {
+      setNewStEmail("");
+      setNewStName("");
+      setStudentNotice("Đã tạo tài khoản sinh viên mới với mật khẩu mặc định 123456 (đã băm scrypt).");
+      await loadStudents();
+      await loadAttendance();
+    } else {
+      setStudentNotice(
+        data.skipped?.[0]?.reason || data.error || "Không thể thêm sinh viên."
+      );
+    }
+  };
+
+  const handleUploadRosterFile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!rosterFile) return;
+    setStudentNotice(null);
+    setUploadingRoster(true);
+    try {
+      const fd = new FormData();
+      fd.set("file", rosterFile);
+      const res = await fetch("/api/lecturer/students/upload", {
+        method: "POST",
+        body: fd,
+      });
+      const data = await res.json();
+      if (res.ok) {
+        setRosterFile(null);
+        setStudentNotice(
+          `Upload file thành công! Đọc được ${data.totalRows} dòng: Tạo mới ${data.createdCount} sinh viên (mật khẩu mặc định 123456), bỏ qua ${data.skippedCount} dòng trùng/không hợp lệ.`
+        );
+        await loadStudents();
+        await loadAttendance();
+      } else {
+        setStudentNotice(data.error || "Không thể đọc tệp danh sách sinh viên.");
+      }
+    } finally {
+      setUploadingRoster(false);
+    }
+  };
+
+  const handleDownloadSampleRosterCsv = () => {
+    const csv =
+      "\uFEFFMSSV,Họ và tên,Email,Lớp\r\n" +
+      "2153010010,Nguyễn Quốc An,2153010010@student.ctump.edu.vn,YK47-A\r\n" +
+      "2153010011,Lê Minh Anh,2153010011@student.ctump.edu.vn,YK47-A\r\n" +
+      "2153010012,Trần Mỹ Duyên,2153010012@student.ctump.edu.vn,DH47-B\r\n";
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "Mau_DanhSach_SinhVien_CTUMP.csv";
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleBulkImportStudents = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setStudentNotice(null);
+    const lines = bulkText
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    const parsed = lines.map((line) => {
+      const parts = line.split(/[,\t;]+/).map((p) => p.trim());
+      return {
+        email: parts[0] || "",
+        fullName: parts[1] || "",
+        className: parts[2] || "CTUMP",
+      };
+    });
+
+    const res = await fetch("/api/lecturer/students", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ students: parsed }),
+    });
+    const data = await res.json();
+    if (res.ok) {
+      setStudentNotice(
+        `Import hoàn tất: Tạo mới ${data.createdCount} sinh viên, bỏ qua ${data.skippedCount} dòng.`
+      );
+      await loadStudents();
+      await loadAttendance();
+    } else {
+      setStudentNotice(data.error || "Import thất bại.");
+    }
+  };
+
+  const handleResetStudentPassword = async (studentId: string, email: string) => {
+    if (!window.confirm(`Đặt lại mật khẩu mặc định 123456 cho ${email}?`)) return;
+    const res = await fetch("/api/lecturer/students", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "reset_password", studentId }),
+    });
+    const data = await res.json();
+    if (res.ok) {
+      setStudentNotice(data.message);
+      await loadStudents();
+    }
+  };
+
+  const handleDeleteStudent = async (studentId: string, email: string) => {
+    if (!window.confirm(`Xác nhận xóa tài khoản sinh viên ${email}?`)) return;
+    const res = await fetch(`/api/lecturer/students?id=${studentId}`, { method: "DELETE" });
+    if (res.ok) {
+      await loadStudents();
+      await loadAttendance();
+    }
+  };
+
+  const handleSaveGoogleSheet = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSheetStatus(null);
+    const res = await fetch("/api/lecturer/google-sheet", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        googleSheetWebhookUrl: sheetUrl,
+        googleSheetAutoSync: sheetAutoSync,
+      }),
+    });
+    const data = await res.json();
+    if (res.ok) {
+      setSettings(data.settings);
+      setSheetStatus({ type: "ok", text: "Đã lưu cấu hình đồng bộ Google Sheet thành công!" });
+    } else {
+      setSheetStatus({ type: "err", text: data.error || "Không thể lưu cấu hình." });
+    }
+  };
+
+  const handleSyncNow = async () => {
+    setSheetStatus(null);
+    setSyncingSheet(true);
+    try {
+      const res = await fetch("/api/lecturer/google-sheet", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ webhookUrl: sheetUrl }),
+      });
+      const data = await res.json();
+      if (res.ok) {
+        setSheetStatus({ type: "ok", text: data.message });
+        await loadGoogleSheetSettings();
+      } else {
+        setSheetStatus({ type: "err", text: data.error || "Đồng bộ thất bại." });
+      }
+    } finally {
+      setSyncingSheet(false);
+    }
+  };
+
+  const handleReplyQna = async (qnaId: string) => {
+    const answer = (replyDrafts[qnaId] || "").trim();
+    if (!answer) return;
+    const res = await fetch(`/api/qna/${qnaId}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ answer }),
+    });
+    if (res.ok) {
+      setReplyDrafts((prev) => ({ ...prev, [qnaId]: "" }));
+      await loadQna();
+    }
+  };
+
+  const handleChangePassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPwMsg(null);
+    const res = await fetch("/api/auth/change-password", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        currentPassword: currPw,
+        newPassword: newPw,
+        confirmPassword: confirmPw,
+      }),
+    });
+    const data = await res.json();
+    if (res.ok) {
+      setCurrPw("");
+      setNewPw("");
+      setConfirmPw("");
+      setPwMsg({ type: "ok", text: data.message });
+      if (data.user) onUserUpdated(data.user);
+    } else {
+      setPwMsg({ type: "err", text: data.error || "Không thể đổi mật khẩu." });
+    }
+  };
+
+  // Dropdown Menu Bar Groups — mỗi chức năng quản trị mở qua menu sổ!
+  const menuGroups: DropdownGroup[] = [
+    {
+      id: "content",
+      label: "Quản lý Học liệu",
+      icon: <BookOpen className="h-4 w-4" />,
+      items: [
+        {
+          id: "lessons_list",
+          label: "Danh sách Bài giảng & Video",
+          description: "Tìm kiếm, lọc và quản lý toàn bộ học liệu",
+          icon: <BookOpen className="h-4 w-4" />,
+          onSelect: () => setActiveView("lessons_list"),
+        },
+        {
+          id: "upload_pptx",
+          label: "Upload Bài giảng PPTX + Câu hỏi",
+          description: "Tải lên file .pptx tự trích xuất slide & bộ câu hỏi chuyên cần",
+          icon: <Upload className="h-4 w-4" />,
+          onSelect: () => {
+            resetLessonForm(4);
+            setActiveView("upload_pptx");
+          },
+        },
+        {
+          id: "upload_youtube",
+          label: "Thêm Video YouTube (Dừng 5–10s)",
+          description: "Dán link YouTube & cài đặt 4–5 câu hỏi dừng đúng giây",
+          icon: <Video className="h-4 w-4" />,
+          onSelect: () => {
+            resetLessonForm(5);
+            setActiveView("upload_youtube");
+          },
+        },
+      ],
+    },
+    {
+      id: "games_exams",
+      label: "Trò chơi & Kiểm tra",
+      icon: <Gamepad2 className="h-4 w-4" />,
+      items: [
+        {
+          id: "classroom_games",
+          label: "Trò chơi Offline trên lớp (Cộng điểm CC)",
+          description: "Vòng quay gọi tên theo danh sách lớp & Đấu trường mã PIN",
+          icon: <Gamepad2 className="h-4 w-4" />,
+          onSelect: () => setActiveView("classroom_games"),
+        },
+        {
+          id: "exams_manage",
+          label: "Kiểm tra 400 SV & Giám sát rời màn hình",
+          description: "Tạo đề trộn tự động, khóa màn hình & cảnh báo thoát ≥ 1 phút",
+          icon: <ClipboardCheck className="h-4 w-4" />,
+          onSelect: () => setActiveView("exams_manage"),
+        },
+      ],
+    },
+    {
+      id: "students",
+      label: "Sinh viên & Chuyên cần",
+      icon: <Users className="h-4 w-4" />,
+      items: [
+        {
+          id: "attendance_table",
+          label: "Bảng điểm danh & Chuyên cần",
+          description: "Theo dõi điểm bài giảng, thưởng trò chơi, điểm trừ & kiểm tra",
+          icon: <FileSpreadsheet className="h-4 w-4" />,
+          onSelect: () => {
+            void loadAttendance();
+            setActiveView("attendance_table");
+          },
+        },
+        {
+          id: "students_manage",
+          label: "Quản lý tài khoản Sinh viên",
+          description: "Thêm SV @student.ctump.edu.vn, đặt lại mật khẩu 123456",
+          icon: <Users className="h-4 w-4" />,
+          onSelect: () => setActiveView("students_manage"),
+        },
+        {
+          id: "students_import",
+          label: "Upload File Excel / CSV Danh sách SV",
+          description: "Tải lên tệp .xlsx/.csv lên tới 400+ sinh viên chỉ trong 1 lần",
+          icon: <UserPlus className="h-4 w-4" />,
+          onSelect: () => setActiveView("students_import"),
+        },
+      ],
+    },
+    {
+      id: "sheets",
+      label: "Google Sheet & Xuất điểm",
+      icon: <FileSpreadsheet className="h-4 w-4" />,
+      accent: "red",
+      items: [
+        {
+          id: "google_sheet",
+          label: "Đồng bộ Google Sheet tự động",
+          description: "Ghi nhận điểm danh & cộng điểm trực tiếp sang Google Sheets",
+          icon: <CloudUpload className="h-4 w-4" />,
+          onSelect: () => setActiveView("google_sheet"),
+        },
+        {
+          id: "export_csv",
+          label: "Tải file CSV (Mở Google Sheets/Excel)",
+          description: "Xuất toàn bộ bảng điểm chuyên cần chuẩn tiếng Việt UTF-8",
+          icon: <Download className="h-4 w-4" />,
+          onSelect: () => {
+            window.location.href = "/api/lecturer/attendance?format=csv";
+          },
+        },
+      ],
+    },
+    {
+      id: "qna_sys",
+      label: "Chat, Hỏi đáp & Tài khoản",
+      icon: <MessageSquare className="h-4 w-4" />,
+      badge: pendingQnaCount,
+      items: [
+        {
+          id: "chat_online",
+          label: "Phòng Chat & Xem Sinh viên Online",
+          description: "Theo dõi sinh viên đang trực tuyến & trao đổi lớp học",
+          icon: <MessageCircle className="h-4 w-4" />,
+          badge: onlineCount,
+          onSelect: () => setActiveView("chat_online"),
+        },
+        {
+          id: "qna_manage",
+          label: "Trả lời câu hỏi Sinh viên",
+          description: "Giải đáp thắc mắc riêng tư sinh viên gửi lên",
+          icon: <HelpCircle className="h-4 w-4" />,
+          badge: pendingQnaCount,
+          onSelect: () => setActiveView("qna_manage"),
+        },
+        {
+          id: "account_password",
+          label: "Đổi mật khẩu Giảng viên",
+          description: "Cập nhật mật khẩu tài khoản quản trị",
+          icon: <KeyRound className="h-4 w-4" />,
+          onSelect: () => setActiveView("account_password"),
+        },
+        {
+          id: "logout",
+          label: "Đăng xuất",
+          description: "Thoát khỏi cổng Giảng viên",
+          icon: <LogOut className="h-4 w-4" />,
+          danger: true,
+          onSelect: onLogout,
+        },
+      ],
+    },
+  ];
+
+  return (
+    <div className="min-h-screen bg-slate-50">
+      <BrandHeader
+        user={user}
+        onlineCount={onlineCount}
+        onOpenChat={() => setActiveView("chat_online")}
+        rightSlot={
+          <button
+            type="button"
+            onClick={onLogout}
+            className="btn-outline px-3 py-2 text-xs sm:text-sm"
+          >
+            <LogOut className="h-4 w-4 text-[#C8102E]" />
+            <span className="hidden sm:inline">Đăng xuất</span>
+          </button>
+        }
+      />
+
+      <DropdownMenuBar
+        groups={menuGroups}
+        activeItemId={activeView}
+        helperText="Cổng Quản trị Giảng viên · Click các menu sổ để mở từng chức năng"
+      />
+
+      <main className="mx-auto max-w-7xl px-4 py-6 sm:py-8">
+        {/* KPI Overview Ribbon */}
+        <section className="mb-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="card-surface flex items-center justify-between p-4">
+            <div>
+              <p className="text-xs font-bold uppercase text-slate-400">Tổng học liệu</p>
+              <p className="mt-1 text-2xl font-extrabold text-[#004389]">{lessons.length}</p>
+            </div>
+            <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-blue-50 text-[#004389]">
+              <BookOpen className="h-5 w-5" />
+            </div>
+          </div>
+          <div className="card-surface flex items-center justify-between p-4">
+            <div>
+              <p className="text-xs font-bold uppercase text-slate-400">Tổng sinh viên</p>
+              <p className="mt-1 text-2xl font-extrabold text-[#004389]">{students.length}</p>
+            </div>
+            <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-blue-50 text-[#004389]">
+              <Users className="h-5 w-5" />
+            </div>
+          </div>
+          <div className="card-surface flex items-center justify-between p-4">
+            <div>
+              <p className="text-xs font-bold uppercase text-slate-400">Câu hỏi chờ trả lời</p>
+              <p className="mt-1 text-2xl font-extrabold text-[#C8102E]">{pendingQnaCount}</p>
+            </div>
+            <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-red-50 text-[#C8102E]">
+              <HelpCircle className="h-5 w-5" />
+            </div>
+          </div>
+          <div className="card-surface flex items-center justify-between p-4">
+            <div>
+              <p className="text-xs font-bold uppercase text-slate-400">Google Sheet</p>
+              <p className="mt-1 text-sm font-extrabold text-emerald-700">
+                {settings?.googleSheetWebhookUrl ? "Đã kết nối" : "Chưa cấu hình"}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setActiveView("google_sheet")}
+              className="flex h-11 w-11 items-center justify-center rounded-xl bg-emerald-50 text-emerald-700 transition hover:bg-emerald-100"
+            >
+              <FileSpreadsheet className="h-5 w-5" />
+            </button>
+          </div>
+        </section>
+
+        {/* VIEW 1: LESSONS LIST */}
+        {activeView === "lessons_list" && (
+          <div className="space-y-4">
+            <div className="card-surface flex flex-col gap-3 p-4 md:flex-row md:items-center md:justify-between">
+              <div className="relative flex-1">
+                <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                <input
+                  type="text"
+                  value={lessonSearch}
+                  onChange={(e) => setLessonSearch(e.target.value)}
+                  placeholder="Tìm kiếm bài giảng PPTX hoặc Video YouTube..."
+                  className="input-field pl-10"
+                />
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  value={lessonTypeFilter}
+                  onChange={(e) =>
+                    setLessonTypeFilter(e.target.value as "all" | "youtube" | "pptx")
+                  }
+                  className="input-field w-auto"
+                >
+                  <option value="all">Mọi loại học liệu</option>
+                  <option value="pptx">Bài giảng PPTX</option>
+                  <option value="youtube">Video YouTube</option>
+                </select>
+                <select
+                  value={lessonChapterFilter}
+                  onChange={(e) => setLessonChapterFilter(e.target.value)}
+                  className="input-field w-auto"
+                >
+                  <option value="all">Tất cả chương</option>
+                  {chapters.map((ch) => (
+                    <option key={ch} value={ch}>
+                      {ch}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  onClick={() => {
+                    resetLessonForm(4);
+                    setActiveView("upload_pptx");
+                  }}
+                  className="btn-primary py-2 text-xs"
+                >
+                  <Upload className="h-4 w-4" />
+                  Upload PPTX
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    resetLessonForm(5);
+                    setActiveView("upload_youtube");
+                  }}
+                  className="btn-crimson py-2 text-xs"
+                >
+                  <Video className="h-4 w-4" />
+                  Thêm YouTube
+                </button>
+              </div>
+            </div>
+
+            <div className="grid gap-4 md:grid-cols-2">
+              {lessons.map((l) => (
+                <div key={l.id} className="card-surface p-5">
+                  <div className="flex items-start justify-between gap-3">
+                    <div>
+                      <span
+                        className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-bold ${
+                          l.type === "youtube"
+                            ? "bg-red-50 text-[#C8102E]"
+                            : "bg-blue-50 text-[#004389]"
+                        }`}
+                      >
+                        {l.type === "youtube" ? (
+                          <PlayCircle className="h-3.5 w-3.5" />
+                        ) : (
+                          <FileText className="h-3.5 w-3.5" />
+                        )}
+                        {l.type === "youtube" ? "Video YouTube" : "Bài giảng PPTX"}
+                      </span>
+                      <p className="mt-2 text-xs font-semibold text-slate-400">{l.chapter}</p>
+                      <h3 className="mt-0.5 text-base font-extrabold text-[#004389]">{l.title}</h3>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteLesson(l.id, l.title)}
+                      title="Xóa bài giảng"
+                      className="rounded-lg p-2 text-slate-400 transition hover:bg-red-50 hover:text-[#C8102E]"
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </button>
+                  </div>
+                  <p className="mt-2 line-clamp-2 text-xs text-slate-600">{l.description}</p>
+                  <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-slate-100 pt-3 text-xs font-semibold text-slate-600">
+                    <span className="rounded-lg bg-slate-100 px-2.5 py-1">
+                      {l.questionCount} câu hỏi
+                    </span>
+                    <span className="rounded-lg bg-slate-100 px-2.5 py-1">
+                      Dừng {l.defaultTimeoutSeconds}s/câu
+                    </span>
+                    <span className="rounded-lg bg-blue-50 px-2.5 py-1 text-[#004389]">
+                      Tối đa {l.attendancePoints}đ
+                    </span>
+                    <span className="rounded-lg bg-red-50 px-2.5 py-1 text-[#C8102E]">
+                      Trừ -{l.penaltyPoints}đ nếu bỏ lỡ
+                    </span>
+                    {l.type === "pptx" && (
+                      <span className="rounded-lg bg-slate-100 px-2.5 py-1">
+                        {l.slideCount} slides
+                      </span>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* VIEW 2 & 3: UPLOAD PPTX OR YOUTUBE LESSON + DYNAMIC QUESTIONS */}
+        {(activeView === "upload_pptx" || activeView === "upload_youtube") && (
+          <form
+            onSubmit={(e) =>
+              handleCreateLesson(e, activeView === "upload_pptx" ? "pptx" : "youtube")
+            }
+            className="space-y-6"
+          >
+            <div className="card-surface p-6">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-4">
+                <div>
+                  <h3 className="flex items-center gap-2 text-lg font-extrabold text-[#004389]">
+                    {activeView === "upload_pptx" ? (
+                      <Upload className="h-5 w-5 text-[#004389]" />
+                    ) : (
+                      <Video className="h-5 w-5 text-[#C8102E]" />
+                    )}
+                    {activeView === "upload_pptx"
+                      ? "Upload Bài giảng PowerPoint (.pptx) & Bộ câu hỏi chuyên cần"
+                      : "Thêm Video YouTube Tương tác (Dừng đúng giây trả lời 5–10s)"}
+                  </h3>
+                  <p className="mt-1 text-xs text-slate-500">
+                    {activeView === "upload_pptx"
+                      ? "Hệ thống tự động trích xuất toàn bộ slide từ tệp .pptx để sinh viên xem trực tuyến trước khi làm bài điểm danh."
+                      : "Dán đường link YouTube và thiết lập số lượng câu hỏi linh hoạt (mặc định 4–5 câu), mốc giây dừng và thời gian làm bài 5–10 giây."}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setActiveView("lessons_list")}
+                  className="btn-outline py-2 text-xs"
+                >
+                  Danh sách học liệu
+                </button>
+              </div>
+
+              <div className="mt-5 grid gap-4 md:grid-cols-2">
+                <div>
+                  <label className="mb-1 block text-xs font-bold text-slate-600">
+                    Tiêu đề bài giảng *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={formTitle}
+                    onChange={(e) => setFormTitle(e.target.value)}
+                    placeholder={
+                      activeView === "upload_pptx"
+                        ? "Ví dụ: Bài 3: Luật Dược và Quy định kê đơn"
+                        : "Ví dụ: Video 3: Quyền và nghĩa vụ người bệnh"
+                    }
+                    className="input-field"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-bold text-slate-600">
+                    Chương / Chủ đề
+                  </label>
+                  <input
+                    type="text"
+                    value={formChapter}
+                    onChange={(e) => setFormChapter(e.target.value)}
+                    className="input-field"
+                  />
+                </div>
+                <div className="md:col-span-2">
+                  <label className="mb-1 block text-xs font-bold text-slate-600">
+                    Mô tả tóm tắt
+                  </label>
+                  <textarea
+                    rows={2}
+                    value={formDescription}
+                    onChange={(e) => setFormDescription(e.target.value)}
+                    placeholder="Mục tiêu học tập, yêu cầu tự nghiên cứu..."
+                    className="input-field"
+                  />
+                </div>
+
+                {activeView === "upload_pptx" ? (
+                  <div className="md:col-span-2">
+                    <label className="mb-1.5 block text-xs font-bold text-slate-600">
+                      Chọn tệp bài giảng PowerPoint (.pptx, tối đa 15MB) *
+                    </label>
+                    <input
+                      type="file"
+                      accept=".pptx"
+                      required
+                      onChange={(e) => setFormPptxFile(e.target.files?.[0] || null)}
+                      className="block w-full cursor-pointer rounded-xl border-2 border-dashed border-[#004389]/30 bg-blue-50/40 p-4 text-sm text-slate-700 file:mr-4 file:rounded-lg file:border-0 file:bg-[#004389] file:px-4 file:py-2 file:text-xs file:font-bold file:text-white hover:border-[#004389]"
+                    />
+                  </div>
+                ) : (
+                  <div className="md:col-span-2">
+                    <label className="mb-1 block text-xs font-bold text-slate-600">
+                      Đường link Video YouTube *
+                    </label>
+                    <input
+                      type="url"
+                      required
+                      value={formYoutubeUrl}
+                      onChange={(e) => setFormYoutubeUrl(e.target.value)}
+                      placeholder="https://www.youtube.com/watch?v=..."
+                      className="input-field"
+                    />
+                  </div>
+                )}
+
+                <div className="grid grid-cols-3 gap-3 md:col-span-2">
+                  <div>
+                    <label className="mb-1 block text-xs font-bold text-slate-600">
+                      Tổng điểm chuyên cần
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={100}
+                      step={0.5}
+                      value={formAttendancePoints}
+                      onChange={(e) => setFormAttendancePoints(Number(e.target.value))}
+                      className="input-field"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-bold text-slate-600">
+                      Điểm trừ khi không làm bài
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={20}
+                      step={0.5}
+                      value={formPenaltyPoints}
+                      onChange={(e) => setFormPenaltyPoints(Number(e.target.value))}
+                      className="input-field"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-bold text-slate-600">
+                      Thời gian dừng làm bài (5–10 giây)
+                    </label>
+                    <input
+                      type="number"
+                      min={5}
+                      max={30}
+                      value={formDefaultTimeout}
+                      onChange={(e) => {
+                        const val = Number(e.target.value);
+                        setFormDefaultTimeout(val);
+                        setDraftQuestions((prev) =>
+                          prev.map((q) => ({ ...q, timeLimitSeconds: val }))
+                        );
+                      }}
+                      className="input-field"
+                    />
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Dynamic Questions Builder (4-5 or custom number of questions!) */}
+            <div className="card-surface p-6">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h4 className="text-base font-extrabold text-[#004389]">
+                    Danh sách câu hỏi chuyên cần ({draftQuestions.length} câu — linh hoạt thay đổi)
+                  </h4>
+                  <p className="text-xs text-slate-500">
+                    Giảng viên có thể thêm/bớt số câu tùy từng bài giảng hoặc video (khuyến nghị 4–5
+                    câu/video).
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setDraftQuestions((prev) => [
+                      ...prev,
+                      createEmptyQuestion(prev.length, formDefaultTimeout),
+                    ])
+                  }
+                  className="btn-outline py-2 text-xs"
+                >
+                  <Plus className="h-4 w-4 text-[#004389]" />
+                  Thêm câu hỏi
+                </button>
+              </div>
+
+              <div className="mt-4 space-y-4">
+                {draftQuestions.map((q, qIdx) => (
+                  <div
+                    key={qIdx}
+                    className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="rounded-lg bg-[#004389] px-2.5 py-1 text-xs font-bold text-white">
+                        Câu hỏi #{qIdx + 1}
+                      </span>
+                      <div className="flex flex-wrap items-center gap-2">
+                        {activeView === "upload_youtube" && (
+                          <label className="flex items-center gap-1.5 text-xs font-semibold text-slate-600">
+                            Dừng tại giây:
+                            <input
+                              type="number"
+                              min={3}
+                              value={q.triggerTimeSeconds}
+                              onChange={(e) => {
+                                const v = Number(e.target.value);
+                                setDraftQuestions((prev) =>
+                                  prev.map((item, idx) =>
+                                    idx === qIdx ? { ...item, triggerTimeSeconds: v } : item
+                                  )
+                                );
+                              }}
+                              className="w-20 rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs font-bold"
+                            />
+                          </label>
+                        )}
+                        <label className="flex items-center gap-1.5 text-xs font-semibold text-slate-600">
+                          Thời gian (s):
+                          <input
+                            type="number"
+                            min={5}
+                            max={30}
+                            value={q.timeLimitSeconds}
+                            onChange={(e) => {
+                              const v = Number(e.target.value);
+                              setDraftQuestions((prev) =>
+                                prev.map((item, idx) =>
+                                  idx === qIdx ? { ...item, timeLimitSeconds: v } : item
+                                )
+                              );
+                            }}
+                            className="w-16 rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs font-bold"
+                          />
+                        </label>
+                        {draftQuestions.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setDraftQuestions((prev) => prev.filter((_, idx) => idx !== qIdx))
+                            }
+                            className="rounded-lg p-1.5 text-slate-400 hover:bg-red-50 hover:text-[#C8102E]"
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    <input
+                      type="text"
+                      value={q.prompt}
+                      onChange={(e) => {
+                        const v = e.target.value;
+                        setDraftQuestions((prev) =>
+                          prev.map((item, idx) => (idx === qIdx ? { ...item, prompt: v } : item))
+                        );
+                      }}
+                      placeholder={`Nhập nội dung câu hỏi #${qIdx + 1}...`}
+                      className="input-field mt-3"
+                    />
+
+                    <div className="mt-3 grid gap-2 sm:grid-cols-2">
+                      {q.options.map((opt, oIdx) => (
+                        <div key={oIdx} className="flex items-center gap-2">
+                          <input
+                            type="radio"
+                            name={`correct-${qIdx}`}
+                            checked={q.correctOptionIndex === oIdx}
+                            onChange={() =>
+                              setDraftQuestions((prev) =>
+                                prev.map((item, idx) =>
+                                  idx === qIdx ? { ...item, correctOptionIndex: oIdx } : item
+                                )
+                              )
+                            }
+                            className="h-4 w-4 accent-[#004389]"
+                            title="Chọn làm đáp án đúng"
+                          />
+                          <input
+                            type="text"
+                            value={opt}
+                            onChange={(e) => {
+                              const v = e.target.value;
+                              setDraftQuestions((prev) =>
+                                prev.map((item, idx) => {
+                                  if (idx !== qIdx) return item;
+                                  const nextOpts = [...item.options] as [
+                                    string,
+                                    string,
+                                    string,
+                                    string,
+                                  ];
+                                  nextOpts[oIdx] = v;
+                                  return { ...item, options: nextOpts };
+                                })
+                              );
+                            }}
+                            placeholder={`Đáp án ${String.fromCharCode(65 + oIdx)}`}
+                            className="input-field py-2 text-xs"
+                          />
+                        </div>
+                      ))}
+                    </div>
+
+                    <input
+                      type="text"
+                      value={q.explanation}
+                      onChange={(e) => {
+                        const v = e.target.value;
+                        setDraftQuestions((prev) =>
+                          prev.map((item, idx) =>
+                            idx === qIdx ? { ...item, explanation: v } : item
+                          )
+                        );
+                      }}
+                      placeholder="Giải thích ngắn sau khi sinh viên trả lời (không bắt buộc)..."
+                      className="input-field mt-2.5 py-2 text-xs"
+                    />
+                  </div>
+                ))}
+              </div>
+
+              {lessonFeedback && (
+                <div
+                  className={`mt-4 flex items-center gap-2 rounded-xl border p-3.5 text-sm font-semibold ${
+                    lessonFeedback.type === "ok"
+                      ? "border-emerald-200 bg-emerald-50 text-emerald-700"
+                      : "border-red-200 bg-red-50 text-[#C8102E]"
+                  }`}
+                >
+                  {lessonFeedback.type === "ok" ? (
+                    <CheckCircle2 className="h-4 w-4 shrink-0" />
+                  ) : (
+                    <AlertCircle className="h-4 w-4 shrink-0" />
+                  )}
+                  <span>{lessonFeedback.text}</span>
+                </div>
+              )}
+
+              <div className="mt-5 flex justify-end gap-2">
+                <button
+                  type="submit"
+                  disabled={submittingLesson}
+                  className={activeView === "upload_youtube" ? "btn-crimson" : "btn-primary"}
+                >
+                  {submittingLesson
+                    ? "Đang xử lý & lưu..."
+                    : activeView === "upload_pptx"
+                      ? "Tải lên Bài giảng PPTX & Câu hỏi"
+                      : "Lưu Video YouTube & Câu hỏi tương tác"}
+                </button>
+              </div>
+            </div>
+          </form>
+        )}
+
+        {/* VIEW: OFFLINE CLASSROOM GAMES */}
+        {activeView === "classroom_games" && (
+          <ClassroomGameLecturer
+            students={students}
+            classes={classes}
+            onScoresChanged={() => {
+              void loadStudents();
+              void loadAttendance();
+            }}
+          />
+        )}
+
+        {/* VIEW: 400-STUDENT EXAM & PROCTOR MONITOR */}
+        {activeView === "exams_manage" && <ExamLecturerManager />}
+
+        {/* VIEW 4: ATTENDANCE SUMMARY TABLE */}
+        {activeView === "attendance_table" && (
+          <div className="space-y-4">
+            <div className="card-surface flex flex-col gap-3 p-4 md:flex-row md:items-center md:justify-between">
+              <div className="relative flex-1">
+                <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                <input
+                  type="text"
+                  value={studentSearch}
+                  onChange={(e) => setStudentSearch(e.target.value)}
+                  placeholder="Tìm kiếm MSSV, họ tên, email sinh viên..."
+                  className="input-field pl-10"
+                />
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  value={classFilter}
+                  onChange={(e) => setClassFilter(e.target.value)}
+                  className="input-field w-auto"
+                >
+                  <option value="all">Tất cả các lớp</option>
+                  {classes.map((c) => (
+                    <option key={c} value={c}>
+                      {c}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  onClick={() => setOnlyPenalized((v) => !v)}
+                  className={`rounded-xl border px-3 py-2 text-xs font-bold transition ${
+                    onlyPenalized
+                      ? "border-[#C8102E] bg-[#C8102E] text-white"
+                      : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                  }`}
+                >
+                  <Filter className="mr-1 inline h-3.5 w-3.5" />
+                  Chỉ SV bị trừ điểm
+                </button>
+                <a
+                  href="/api/lecturer/attendance?format=csv"
+                  className="btn-outline py-2 text-xs"
+                >
+                  <Download className="h-4 w-4 text-[#004389]" />
+                  Xuất CSV
+                </a>
+                <button
+                  type="button"
+                  onClick={() => setActiveView("google_sheet")}
+                  className="btn-crimson py-2 text-xs"
+                >
+                  <CloudUpload className="h-4 w-4" />
+                  Đồng bộ Google Sheet
+                </button>
+              </div>
+            </div>
+
+            <div className="card-surface overflow-hidden">
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-sm">
+                  <thead className="bg-[#004389] text-xs font-bold uppercase text-white">
+                    <tr>
+                      <th className="px-4 py-3">MSSV</th>
+                      <th className="px-4 py-3">Họ và tên</th>
+                      <th className="px-4 py-3">Lớp</th>
+                      <th className="px-4 py-3 text-center">Hoàn thành</th>
+                      <th className="px-4 py-3 text-center">Đúng / Sai / Bỏ lỡ</th>
+                      <th className="px-4 py-3 text-center">Điểm trừ</th>
+                      <th className="px-4 py-3 text-center">Thưởng Game</th>
+                      <th className="px-4 py-3 text-center">Tổng CC</th>
+                      <th className="px-4 py-3 text-center">Điểm cộng (2.0)</th>
+                      <th className="px-4 py-3 text-center">Kiểm tra</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {filteredAttendance.map((r) => (
+                      <tr key={r.email} className="hover:bg-blue-50/40">
+                        <td className="px-4 py-3 font-mono text-xs font-bold text-[#004389]">
+                          {r.studentCode}
+                        </td>
+                        <td className="px-4 py-3">
+                          <p className="font-bold text-slate-800">{r.fullName}</p>
+                          <p className="text-xs text-slate-400">{r.email}</p>
+                        </td>
+                        <td className="px-4 py-3 text-xs font-semibold text-slate-600">
+                          {r.className}
+                        </td>
+                        <td className="px-4 py-3 text-center text-xs font-bold">
+                          {r.completedLessons}/{r.totalLessons}
+                        </td>
+                        <td className="px-4 py-3 text-center text-xs font-bold">
+                          <span className="text-emerald-600">{r.correctAnswers}</span> /{" "}
+                          <span className="text-amber-600">{r.wrongAnswers}</span> /{" "}
+                          <span className="text-[#C8102E]">{r.missedAnswers}</span>
+                        </td>
+                        <td className="px-4 py-3 text-center font-bold text-[#C8102E]">
+                          -{r.totalPenalty}
+                        </td>
+                        <td className="px-4 py-3 text-center font-bold text-emerald-700">
+                          +{r.gameBonusPoints}
+                        </td>
+                        <td className="px-4 py-3 text-center font-extrabold text-[#004389]">
+                          {r.totalAttendanceScore}/{r.maxPossibleScore} ({r.attendancePercent}%)
+                        </td>
+                        <td className="px-4 py-3 text-center">
+                          <span className="rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-extrabold text-emerald-700">
+                            +{r.bonusGrade}
+                          </span>
+                        </td>
+                        <td className="px-4 py-3 text-center text-xs font-bold">
+                          {r.latestExamScore !== null ? (
+                            <span className="text-[#004389]">{r.latestExamScore}đ</span>
+                          ) : (
+                            <span className="text-slate-400">—</span>
+                          )}
+                          {r.examWarningCount > 0 && (
+                            <span className="ml-1 rounded bg-red-100 px-1.5 py-0.5 text-[10px] text-[#C8102E]">
+                              !{r.examWarningCount}
+                            </span>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* VIEW 5: MANAGE STUDENTS */}
+        {activeView === "students_manage" && (
+          <div className="space-y-5">
+            <form
+              onSubmit={handleAddSingleStudent}
+              className="card-surface grid gap-3 p-5 md:grid-cols-4 md:items-end"
+            >
+              <div>
+                <label className="mb-1 block text-xs font-bold text-slate-600">
+                  Email sinh viên (@student.ctump.edu.vn)
+                </label>
+                <input
+                  type="email"
+                  required
+                  value={newStEmail}
+                  onChange={(e) => setNewStEmail(e.target.value)}
+                  placeholder="2453110099@student.ctump.edu.vn"
+                  className="input-field"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-bold text-slate-600">Họ và tên</label>
+                <input
+                  type="text"
+                  required
+                  value={newStName}
+                  onChange={(e) => setNewStName(e.target.value)}
+                  placeholder="Nguyễn Văn A"
+                  className="input-field"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-bold text-slate-600">Lớp</label>
+                <input
+                  type="text"
+                  value={newStClass}
+                  onChange={(e) => setNewStClass(e.target.value)}
+                  className="input-field"
+                />
+              </div>
+              <button type="submit" className="btn-primary h-[42px]">
+                <UserPlus className="h-4 w-4" />
+                Thêm sinh viên
+              </button>
+            </form>
+
+            {studentNotice && (
+              <div className="rounded-xl border border-blue-200 bg-blue-50 p-3 text-sm font-semibold text-[#004389]">
+                {studentNotice}
+              </div>
+            )}
+
+            <div className="card-surface overflow-hidden">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 p-4">
+                <div className="relative flex-1 min-w-[240px]">
+                  <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                  <input
+                    type="text"
+                    value={studentSearch}
+                    onChange={(e) => setStudentSearch(e.target.value)}
+                    placeholder="Lọc sinh viên theo tên, MSSV, email..."
+                    className="input-field pl-10"
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setActiveView("students_import")}
+                  className="btn-outline py-2 text-xs"
+                >
+                  <Upload className="h-4 w-4 text-[#004389]" />
+                  Import hàng loạt
+                </button>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-sm">
+                  <thead className="bg-slate-50 text-xs font-bold uppercase text-slate-500">
+                    <tr>
+                      <th className="px-4 py-3">Sinh viên</th>
+                      <th className="px-4 py-3">Lớp</th>
+                      <th className="px-4 py-3">Trạng thái mật khẩu</th>
+                      <th className="px-4 py-3 text-right">Thao tác</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {students.map((st) => (
+                      <tr key={st.id} className="hover:bg-slate-50/70">
+                        <td className="px-4 py-3">
+                          <p className="font-bold text-slate-800">{st.fullName}</p>
+                          <p className="font-mono text-xs text-slate-500">{st.email}</p>
+                        </td>
+                        <td className="px-4 py-3 text-xs font-semibold text-slate-600">
+                          {st.className}
+                        </td>
+                        <td className="px-4 py-3 text-xs font-bold">
+                          {st.mustChangePassword ? (
+                            <span className="rounded-full bg-amber-50 px-2.5 py-1 text-amber-700">
+                              Đang dùng mặc định (123456)
+                            </span>
+                          ) : (
+                            <span className="rounded-full bg-emerald-50 px-2.5 py-1 text-emerald-700">
+                              ✓ Đã đổi &amp; mã hóa riêng
+                            </span>
+                          )}
+                        </td>
+                        <td className="px-4 py-3 text-right">
+                          <div className="inline-flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => handleResetStudentPassword(st.id, st.email)}
+                              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-semibold text-slate-600 hover:bg-blue-50 hover:text-[#004389]"
+                            >
+                              <RotateCcw className="h-3.5 w-3.5" />
+                              Reset 123456
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteStudent(st.id, st.email)}
+                              className="rounded-lg p-1.5 text-slate-400 hover:bg-red-50 hover:text-[#C8102E]"
+                            >
+                              <Trash2 className="h-4 w-4" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* VIEW 6: UPLOAD EXCEL / CSV & BULK IMPORT STUDENTS */}
+        {activeView === "students_import" && (
+          <div className="grid gap-6 lg:grid-cols-12">
+            {/* Direct File Upload (.xlsx / .csv) */}
+            <form
+              onSubmit={handleUploadRosterFile}
+              className="card-surface space-y-4 p-6 lg:col-span-6"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="flex items-center gap-2 text-lg font-extrabold text-[#004389]">
+                  <Upload className="h-5 w-5 text-[#C8102E]" />
+                  Upload File Danh sách Sinh viên (.xlsx / .csv)
+                </h3>
+                <button
+                  type="button"
+                  onClick={handleDownloadSampleRosterCsv}
+                  className="btn-outline py-1.5 text-xs"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  Tải file mẫu
+                </button>
+              </div>
+              <p className="text-xs leading-relaxed text-slate-500">
+                Hỗ trợ trực tiếp file <strong>Excel (.xlsx)</strong> và <strong>CSV (.csv)</strong>{" "}
+                xuất từ phòng Đào tạo (tự động nhận diện cột <code>MSSV</code>,{" "}
+                <code>Họ và tên</code>, <code>Email</code>, <code>Lớp</code>; nếu chỉ có MSSV sẽ
+                tự tạo email <code>@student.ctump.edu.vn</code>). Mật khẩu mặc định{" "}
+                <strong>123456</strong> (mã hóa scrypt) và sẵn sàng dùng cho Trò chơi trên lớp &amp;
+                Phòng thi 400 sinh viên.
+              </p>
+
+              <input
+                type="file"
+                accept=".xlsx,.csv,.txt"
+                required
+                onChange={(e) => setRosterFile(e.target.files?.[0] || null)}
+                className="block w-full cursor-pointer rounded-xl border-2 border-dashed border-[#004389]/30 bg-blue-50/40 p-5 text-sm text-slate-700 file:mr-4 file:rounded-lg file:border-0 file:bg-[#004389] file:px-4 file:py-2 file:text-xs file:font-bold file:text-white hover:border-[#004389]"
+              />
+
+              <button
+                type="submit"
+                disabled={uploadingRoster || !rosterFile}
+                className="btn-crimson w-full"
+              >
+                <Upload className="h-4 w-4" />
+                {uploadingRoster
+                  ? "Đang đọc file & mã hóa tài khoản..."
+                  : "Tải lên danh sách sinh viên ngay"}
+              </button>
+            </form>
+
+            {/* Quick Paste Import */}
+            <form
+              onSubmit={handleBulkImportStudents}
+              className="card-surface space-y-4 p-6 lg:col-span-6"
+            >
+              <h3 className="flex items-center gap-2 text-lg font-extrabold text-[#004389]">
+                <UserPlus className="h-5 w-5 text-[#004389]" />
+                Hoặc dán nhanh danh sách văn bản
+              </h3>
+              <p className="text-xs text-slate-500">
+                Mỗi dòng 1 sinh viên theo định dạng:{" "}
+                <code>email@student.ctump.edu.vn, Họ và tên, Lớp</code>.
+              </p>
+              <textarea
+                rows={6}
+                value={bulkText}
+                onChange={(e) => setBulkText(e.target.value)}
+                className="input-field font-mono text-xs"
+              />
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setActiveView("students_manage")}
+                  className="btn-outline"
+                >
+                  Danh sách sinh viên
+                </button>
+                <button type="submit" className="btn-primary">
+                  <UserPlus className="h-4 w-4" />
+                  Import từ văn bản
+                </button>
+              </div>
+            </form>
+
+            {studentNotice && (
+              <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-sm font-semibold text-emerald-800 lg:col-span-12">
+                {studentNotice}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* VIEW 7: GOOGLE SHEET SYNC & APPS SCRIPT */}
+        {activeView === "google_sheet" && (
+          <div className="grid gap-6 lg:grid-cols-12">
+            <div className="card-surface min-w-0 p-6 lg:col-span-6">
+              <h3 className="flex items-center gap-2 text-lg font-extrabold text-[#004389]">
+                <Settings className="h-5 w-5 text-[#C8102E]" />
+                Cấu hình đồng bộ điểm danh sang Google Sheet
+              </h3>
+              <p className="mt-1 text-xs text-slate-500">
+                Kết nối trực tiếp với Google Sheet của giảng viên qua Google Apps Script Web App để
+                tổng kết điểm chuyên cần và điểm cộng cuối kỳ.
+              </p>
+
+              <form onSubmit={handleSaveGoogleSheet} className="mt-5 space-y-4">
+                <div>
+                  <label className="mb-1 block text-xs font-bold text-slate-600">
+                    Google Apps Script Web App URL
+                  </label>
+                  <input
+                    type="url"
+                    value={sheetUrl}
+                    onChange={(e) => setSheetUrl(e.target.value)}
+                    placeholder="https://script.google.com/macros/s/AKfycb.../exec"
+                    className="input-field font-mono text-xs"
+                  />
+                </div>
+
+                <label className="flex items-center gap-2.5 rounded-xl border border-slate-200 bg-slate-50 p-3 text-sm font-medium text-slate-700">
+                  <input
+                    type="checkbox"
+                    checked={sheetAutoSync}
+                    onChange={(e) => setSheetAutoSync(e.target.checked)}
+                    className="h-4 w-4 accent-[#004389]"
+                  />
+                  Tự động đẩy cập nhật lên Google Sheet ngay khi sinh viên hoàn thành bài
+                </label>
+
+                {settings?.lastSheetSyncAt && (
+                  <p className="text-xs text-slate-500">
+                    Lần đồng bộ gần nhất:{" "}
+                    <strong>{new Date(settings.lastSheetSyncAt).toLocaleString("vi-VN")}</strong>
+                  </p>
+                )}
+
+                {sheetStatus && (
+                  <div
+                    className={`flex items-start gap-2 rounded-xl border p-3 text-sm font-semibold ${
+                      sheetStatus.type === "ok"
+                        ? "border-emerald-200 bg-emerald-50 text-emerald-700"
+                        : "border-red-200 bg-red-50 text-[#C8102E]"
+                    }`}
+                  >
+                    {sheetStatus.type === "ok" ? (
+                      <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
+                    ) : (
+                      <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                    )}
+                    <span>{sheetStatus.text}</span>
+                  </div>
+                )}
+
+                <div className="flex flex-wrap gap-2 pt-2">
+                  <button type="submit" className="btn-primary">
+                    Lưu cấu hình
+                  </button>
+                  <button
+                    type="button"
+                    disabled={syncingSheet || !sheetUrl}
+                    onClick={handleSyncNow}
+                    className="btn-crimson"
+                  >
+                    <RefreshCw className={`h-4 w-4 ${syncingSheet ? "animate-spin" : ""}`} />
+                    {syncingSheet ? "Đang đồng bộ..." : "Đồng bộ Google Sheet ngay"}
+                  </button>
+                  <a href="/api/lecturer/attendance?format=csv" className="btn-outline">
+                    <Download className="h-4 w-4" />
+                    Xuất CSV dự phòng
+                  </a>
+                </div>
+              </form>
+            </div>
+
+            <div className="card-surface min-w-0 p-6 lg:col-span-6">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h4 className="text-sm font-extrabold text-[#004389]">
+                  Mã Google Apps Script (Copy dán vào Google Sheet 1 lần duy nhất)
+                </h4>
+                <button
+                  type="button"
+                  onClick={() => {
+                    navigator.clipboard?.writeText(appsScriptCode);
+                    setCopiedScript(true);
+                    setTimeout(() => setCopiedScript(false), 2500);
+                  }}
+                  className="btn-outline py-1.5 text-xs"
+                >
+                  <ClipboardCopy className="h-3.5 w-3.5" />
+                  {copiedScript ? "Đã copy!" : "Copy mã Script"}
+                </button>
+              </div>
+              <pre className="mt-3 max-h-[380px] overflow-auto rounded-xl bg-slate-900 p-4 font-mono text-[11px] leading-relaxed text-sky-100">
+                {appsScriptCode}
+              </pre>
+            </div>
+          </div>
+        )}
+
+        {/* VIEW: LIVE CLASSROOM CHAT & ONLINE STUDENTS */}
+        {activeView === "chat_online" && (
+          <ClassroomChatPanel
+            user={user}
+            onOnlineCountChange={(cnt) => setOnlineCount(cnt)}
+          />
+        )}
+
+        {/* VIEW 8: Q&A MANAGEMENT */}
+        {activeView === "qna_manage" && (
+          <div className="space-y-4">
+            <div className="card-surface flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between">
+              <div className="relative flex-1">
+                <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                <input
+                  type="text"
+                  value={qnaSearch}
+                  onChange={(e) => setQnaSearch(e.target.value)}
+                  placeholder="Tìm theo tên sinh viên, MSSV, nội dung câu hỏi..."
+                  className="input-field pl-10"
+                />
+              </div>
+              <select
+                value={qnaFilter}
+                onChange={(e) => setQnaFilter(e.target.value)}
+                className="input-field w-auto"
+              >
+                <option value="all">Tất cả câu hỏi</option>
+                <option value="pending">Chờ trả lời</option>
+                <option value="answered">Đã trả lời</option>
+              </select>
+            </div>
+
+            <div className="space-y-4">
+              {qnaList.map((item) => (
+                <div key={item.id} className="card-surface p-5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h4 className="font-extrabold text-[#004389]">{item.subject}</h4>
+                      <p className="text-xs text-slate-500">
+                        Từ: <strong>{item.studentName}</strong> ({item.studentEmail})
+                        {item.lessonTitle ? ` · ${item.lessonTitle}` : ""}
+                      </p>
+                    </div>
+                    <span
+                      className={`rounded-full px-2.5 py-1 text-xs font-bold ${
+                        item.status === "answered"
+                          ? "bg-emerald-50 text-emerald-700"
+                          : "bg-red-50 text-[#C8102E]"
+                      }`}
+                    >
+                      {item.status === "answered" ? "Đã phản hồi" : "Chờ giảng viên trả lời"}
+                    </span>
+                  </div>
+                  <p className="mt-3 rounded-xl bg-slate-50 p-3.5 text-sm text-slate-700">
+                    {item.content}
+                  </p>
+
+                  {item.answer && (
+                    <div className="mt-3 rounded-xl border border-emerald-200 bg-emerald-50/70 p-3.5 text-sm text-emerald-900">
+                      <p className="text-xs font-bold">Đã trả lời bởi {item.answeredBy}:</p>
+                      <p className="mt-1">{item.answer}</p>
+                    </div>
+                  )}
+
+                  <div className="mt-3 flex flex-col gap-2 sm:flex-row">
+                    <input
+                      type="text"
+                      value={replyDrafts[item.id] || ""}
+                      onChange={(e) =>
+                        setReplyDrafts((prev) => ({ ...prev, [item.id]: e.target.value }))
+                      }
+                      placeholder={
+                        item.answer
+                          ? "Cập nhật câu trả lời mới cho sinh viên..."
+                          : "Nhập phản hồi giải đáp cho sinh viên..."
+                      }
+                      className="input-field flex-1"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => handleReplyQna(item.id)}
+                      className="btn-primary shrink-0"
+                    >
+                      <Send className="h-4 w-4" />
+                      Gửi phản hồi
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* VIEW 9: CHANGE LECTURER PASSWORD */}
+        {activeView === "account_password" && (
+          <div className="mx-auto max-w-lg card-surface p-6">
+            <h3 className="flex items-center gap-2 text-lg font-extrabold text-[#004389]">
+              <KeyRound className="h-5 w-5 text-[#C8102E]" />
+              Đổi mật khẩu Giảng viên
+            </h3>
+            <form onSubmit={handleChangePassword} className="mt-4 space-y-4">
+              <div>
+                <label className="mb-1 block text-xs font-bold text-slate-600">
+                  Mật khẩu hiện tại
+                </label>
+                <input
+                  type="password"
+                  required
+                  value={currPw}
+                  onChange={(e) => setCurrPw(e.target.value)}
+                  className="input-field"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-bold text-slate-600">
+                  Mật khẩu mới (ít nhất 8 ký tự, gồm chữ và số)
+                </label>
+                <input
+                  type="password"
+                  required
+                  value={newPw}
+                  onChange={(e) => setNewPw(e.target.value)}
+                  className="input-field"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-bold text-slate-600">
+                  Xác nhận mật khẩu mới
+                </label>
+                <input
+                  type="password"
+                  required
+                  value={confirmPw}
+                  onChange={(e) => setConfirmPw(e.target.value)}
+                  className="input-field"
+                />
+              </div>
+              {pwMsg && (
+                <div
+                  className={`rounded-xl border p-3 text-sm font-semibold ${
+                    pwMsg.type === "ok"
+                      ? "border-emerald-200 bg-emerald-50 text-emerald-700"
+                      : "border-red-200 bg-red-50 text-[#C8102E]"
+                  }`}
+                >
+                  {pwMsg.text}
+                </div>
+              )}
+              <button type="submit" className="btn-primary w-full">
+                Lưu mật khẩu mới
+              </button>
+            </form>
+          </div>
+        )}
+      </main>
+    </div>
+  );
+}

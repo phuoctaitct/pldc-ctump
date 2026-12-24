@@ -1,0 +1,1873 @@
+import fs from "fs";
+import os from "os";
+import path from "path";
+import crypto from "crypto";
+import { Pool } from "pg";
+import { createInitialSeedData } from "../seed";
+import type {
+  Attempt,
+  ChatMessage,
+  ClassroomGame,
+  DatabaseSchema,
+  Exam,
+  ExamSubmission,
+  GameSubmission,
+  Lesson,
+  LessonProgress,
+  OnlineMember,
+  PublicUser,
+  Question,
+  StudentQuestion,
+  SystemSettings,
+  User,
+} from "../types";
+
+const DATA_DIR =
+  process.env.VERCEL === "1"
+    ? path.join(os.tmpdir(), "ctump_law_basic_data")
+    : path.join(process.cwd(), "data");
+const DB_FILE_PATH = path.join(DATA_DIR, "law_basic_db.json");
+
+const USE_POSTGRES = Boolean(process.env.DATABASE_URL);
+
+let pgPool: Pool | null = null;
+let pgInitialized = false;
+
+function getPgPool(): Pool {
+  if (!pgPool) {
+    pgPool = new Pool({
+      connectionString: process.env.DATABASE_URL,
+      ssl:
+        process.env.DATABASE_URL?.includes("localhost") ||
+        process.env.DATABASE_URL?.includes("127.0.0.1")
+          ? false
+          : { rejectUnauthorized: false },
+    });
+  }
+  return pgPool;
+}
+
+async function ensurePgSchema() {
+  if (pgInitialized) return;
+  const pool = getPgPool();
+  const schemaPath = path.join(process.cwd(), "supabase", "schema.sql");
+  if (fs.existsSync(schemaPath)) {
+    const sql = fs.readFileSync(schemaPath, "utf8");
+    await pool.query(sql);
+  }
+  // Seed initial records if users table is empty
+  const { rows } = await pool.query("SELECT COUNT(*)::int AS cnt FROM users");
+  if (rows[0]?.cnt === 0) {
+    const seed = createInitialSeedData();
+    for (const u of seed.users) {
+      await pool.query(
+        `INSERT INTO users (id, email, full_name, student_code, class_name, gender, dob, role, password_hash, must_change_password, created_at, last_login_at, last_seen_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) ON CONFLICT (email) DO NOTHING`,
+        [
+          u.id,
+          u.email,
+          u.fullName,
+          u.studentCode,
+          u.className,
+          u.gender || "",
+          u.dob || "",
+          u.role,
+          u.passwordHash,
+          u.mustChangePassword,
+          u.createdAt,
+          u.lastLoginAt,
+          u.lastSeenAt || null,
+        ]
+      );
+    }
+    for (const l of seed.lessons) {
+      await pool.query(
+        `INSERT INTO lessons (id, title, chapter, description, type, youtube_url, youtube_id, pptx_file_name, pptx_file_data, slides, duration_seconds, attendance_points, penalty_points, default_timeout_seconds, published, created_by, created_at, updated_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18) ON CONFLICT (id) DO NOTHING`,
+        [
+          l.id,
+          l.title,
+          l.chapter,
+          l.description,
+          l.type,
+          l.youtubeUrl || null,
+          l.youtubeId || null,
+          l.pptxFileName || null,
+          l.pptxFileData || null,
+          JSON.stringify(l.slides || []),
+          l.durationSeconds,
+          l.attendancePoints,
+          l.penaltyPoints,
+          l.defaultTimeoutSeconds,
+          l.published,
+          l.createdBy,
+          l.createdAt,
+          l.updatedAt,
+        ]
+      );
+    }
+    for (const q of seed.questions) {
+      await pool.query(
+        `INSERT INTO questions (id, lesson_id, order_index, prompt, options, correct_option_index, explanation, trigger_time_seconds, time_limit_seconds, points, penalty_points)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) ON CONFLICT (id) DO NOTHING`,
+        [
+          q.id,
+          q.lessonId,
+          q.orderIndex,
+          q.prompt,
+          JSON.stringify(q.options),
+          q.correctOptionIndex,
+          q.explanation || "",
+          q.triggerTimeSeconds,
+          q.timeLimitSeconds,
+          q.points,
+          q.penaltyPoints,
+        ]
+      );
+    }
+    for (const qna of seed.qna) {
+      await pool.query(
+        `INSERT INTO student_qna (id, student_id, student_email, student_name, student_code, lesson_id, lesson_title, subject, content, status, answer, answered_by, answered_at, created_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) ON CONFLICT (id) DO NOTHING`,
+        [
+          qna.id,
+          qna.studentId,
+          qna.studentEmail,
+          qna.studentName,
+          qna.studentCode,
+          qna.lessonId,
+          qna.lessonTitle,
+          qna.subject,
+          qna.content,
+          qna.status,
+          qna.answer,
+          qna.answeredBy,
+          qna.answeredAt,
+          qna.createdAt,
+        ]
+      );
+    }
+    const s = seed.settings;
+    await pool.query(
+      `INSERT INTO system_settings (id, google_sheet_webhook_url, google_sheet_auto_sync, last_sheet_sync_at, course_name, academic_year, semester, default_penalty_points, default_question_time_seconds)
+       VALUES (1,$1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT (id) DO NOTHING`,
+      [
+        s.googleSheetWebhookUrl,
+        s.googleSheetAutoSync,
+        s.lastSheetSyncAt,
+        s.courseName,
+        s.academicYear,
+        s.semester,
+        s.defaultPenaltyPoints,
+        s.defaultQuestionTimeSeconds,
+      ]
+    );
+    for (const g of seed.games) {
+      await pool.query(
+        `INSERT INTO classroom_games (id, pin_code, title, description, mode, target_class, status, bonus_points, time_per_question_seconds, questions, picked_student_ids, created_by, created_at, updated_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) ON CONFLICT (id) DO NOTHING`,
+        [
+          g.id,
+          g.pinCode,
+          g.title,
+          g.description,
+          g.mode,
+          g.targetClass,
+          g.status,
+          g.bonusPoints,
+          g.timePerQuestionSeconds,
+          JSON.stringify(g.questions),
+          JSON.stringify(g.pickedStudentIds),
+          g.createdBy,
+          g.createdAt,
+          g.updatedAt,
+        ]
+      );
+    }
+    for (const ex of seed.exams) {
+      await pool.query(
+        `INSERT INTO exams (id, title, description, duration_minutes, max_score, shuffle_questions, shuffle_options, away_warning_seconds, max_away_warnings, auto_submit_on_max_warnings, status, access_code, questions, created_by, created_at, updated_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16) ON CONFLICT (id) DO NOTHING`,
+        [
+          ex.id,
+          ex.title,
+          ex.description,
+          ex.durationMinutes,
+          ex.maxScore,
+          ex.shuffleQuestions,
+          ex.shuffleOptions,
+          ex.awayWarningSeconds,
+          ex.maxAwayWarnings,
+          ex.autoSubmitOnMaxWarnings,
+          ex.status,
+          ex.accessCode,
+          JSON.stringify(ex.questions),
+          ex.createdBy,
+          ex.createdAt,
+          ex.updatedAt,
+        ]
+      );
+    }
+    for (const cm of seed.chatMessages) {
+      await pool.query(
+        `INSERT INTO chat_messages (id, room, sender_id, sender_name, sender_code, sender_class, sender_role, content, pinned, created_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT (id) DO NOTHING`,
+        [
+          cm.id,
+          cm.room,
+          cm.senderId,
+          cm.senderName,
+          cm.senderCode,
+          cm.senderClass,
+          cm.senderRole,
+          cm.content,
+          Boolean(cm.pinned),
+          cm.createdAt,
+        ]
+      );
+    }
+  }
+  pgInitialized = true;
+}
+
+// =========================================================================
+// Local Atomic JSON Store (Zero-config persistent local mode)
+// =========================================================================
+let localWriteLock: Promise<void> = Promise.resolve();
+
+function ensureLocalDb(): DatabaseSchema {
+  if (!fs.existsSync(DATA_DIR)) {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+  }
+  if (!fs.existsSync(DB_FILE_PATH)) {
+    const seed = createInitialSeedData();
+    fs.writeFileSync(DB_FILE_PATH, JSON.stringify(seed, null, 2), "utf8");
+    return seed;
+  }
+  try {
+    const raw = fs.readFileSync(DB_FILE_PATH, "utf8");
+    const parsed = JSON.parse(raw) as Partial<DatabaseSchema>;
+    const seed = createInitialSeedData();
+    return {
+      users: parsed.users || seed.users,
+      lessons: parsed.lessons || seed.lessons,
+      questions: parsed.questions || seed.questions,
+      attempts: parsed.attempts || [],
+      progress: parsed.progress || [],
+      qna: parsed.qna || seed.qna,
+      games: parsed.games || seed.games,
+      gameSubmissions: parsed.gameSubmissions || [],
+      exams: parsed.exams || seed.exams,
+      examSubmissions: parsed.examSubmissions || [],
+      chatMessages: parsed.chatMessages || seed.chatMessages,
+      settings: parsed.settings || seed.settings,
+    };
+  } catch {
+    const seed = createInitialSeedData();
+    fs.writeFileSync(DB_FILE_PATH, JSON.stringify(seed, null, 2), "utf8");
+    return seed;
+  }
+}
+
+function saveLocalDb(data: DatabaseSchema) {
+  if (!fs.existsSync(DATA_DIR)) {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+  }
+  const tmpPath = `${DB_FILE_PATH}.${crypto.randomBytes(4).toString("hex")}.tmp`;
+  fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2), "utf8");
+  fs.renameSync(tmpPath, DB_FILE_PATH);
+}
+
+async function withLocalWrite<T>(fn: (db: DatabaseSchema) => T): Promise<T> {
+  let result!: T;
+  localWriteLock = localWriteLock.then(() => {
+    const db = ensureLocalDb();
+    result = fn(db);
+    saveLocalDb(db);
+  });
+  await localWriteLock;
+  return result;
+}
+
+// =========================================================================
+// Helpers
+// =========================================================================
+export function toPublicUser(user: User): PublicUser {
+  const { passwordHash: _omit, ...rest } = user;
+  void _omit;
+  return rest;
+}
+
+export function generateId(prefix: string): string {
+  return `${prefix}_${crypto.randomBytes(8).toString("hex")}`;
+}
+
+function mapPgUser(r: Record<string, unknown>): User {
+  return {
+    id: String(r.id),
+    email: String(r.email),
+    fullName: String(r.full_name),
+    studentCode: String(r.student_code || ""),
+    className: String(r.class_name || ""),
+    gender: r.gender ? String(r.gender) : "",
+    dob: r.dob ? String(r.dob) : "",
+    role: r.role as User["role"],
+    passwordHash: String(r.password_hash),
+    mustChangePassword: Boolean(r.must_change_password),
+    createdAt: new Date(String(r.created_at)).toISOString(),
+    lastLoginAt: r.last_login_at ? new Date(String(r.last_login_at)).toISOString() : null,
+    lastSeenAt: r.last_seen_at ? new Date(String(r.last_seen_at)).toISOString() : null,
+  };
+}
+
+function mapPgChat(r: Record<string, unknown>): ChatMessage {
+  return {
+    id: String(r.id),
+    room: String(r.room || "all"),
+    senderId: String(r.sender_id),
+    senderName: String(r.sender_name),
+    senderCode: String(r.sender_code || ""),
+    senderClass: String(r.sender_class || ""),
+    senderRole: r.sender_role as ChatMessage["senderRole"],
+    content: String(r.content),
+    pinned: Boolean(r.pinned),
+    createdAt: new Date(String(r.created_at)).toISOString(),
+  };
+}
+
+function mapPgLesson(r: Record<string, unknown>): Lesson {
+  return {
+    id: String(r.id),
+    title: String(r.title),
+    chapter: String(r.chapter || ""),
+    description: String(r.description || ""),
+    type: r.type as Lesson["type"],
+    youtubeUrl: r.youtube_url ? String(r.youtube_url) : undefined,
+    youtubeId: r.youtube_id ? String(r.youtube_id) : undefined,
+    pptxFileName: r.pptx_file_name ? String(r.pptx_file_name) : undefined,
+    pptxFileData: r.pptx_file_data ? String(r.pptx_file_data) : undefined,
+    slides: Array.isArray(r.slides) ? r.slides : [],
+    durationSeconds: Number(r.duration_seconds || 0),
+    attendancePoints: Number(r.attendance_points || 10),
+    penaltyPoints: Number(r.penalty_points || 2),
+    defaultTimeoutSeconds: Number(r.default_timeout_seconds || 8),
+    published: Boolean(r.published),
+    createdBy: String(r.created_by),
+    createdAt: new Date(String(r.created_at)).toISOString(),
+    updatedAt: new Date(String(r.updated_at)).toISOString(),
+  };
+}
+
+function mapPgQuestion(r: Record<string, unknown>): Question {
+  return {
+    id: String(r.id),
+    lessonId: String(r.lesson_id),
+    orderIndex: Number(r.order_index || 1),
+    prompt: String(r.prompt),
+    options: Array.isArray(r.options) ? r.options.map(String) : [],
+    correctOptionIndex: Number(r.correct_option_index || 0),
+    explanation: r.explanation ? String(r.explanation) : "",
+    triggerTimeSeconds:
+      r.trigger_time_seconds === null || r.trigger_time_seconds === undefined
+        ? null
+        : Number(r.trigger_time_seconds),
+    timeLimitSeconds: Number(r.time_limit_seconds || 8),
+    points: Number(r.points || 2),
+    penaltyPoints: Number(r.penalty_points || 2),
+  };
+}
+
+function mapPgAttempt(r: Record<string, unknown>): Attempt {
+  return {
+    id: String(r.id),
+    studentId: String(r.student_id),
+    lessonId: String(r.lesson_id),
+    questionId: String(r.question_id),
+    selectedOptionIndex:
+      r.selected_option_index === null || r.selected_option_index === undefined
+        ? null
+        : Number(r.selected_option_index),
+    isCorrect: Boolean(r.is_correct),
+    status: r.status as Attempt["status"],
+    scoreDelta: Number(r.score_delta || 0),
+    responseTimeMs: Number(r.response_time_ms || 0),
+    answeredAt: new Date(String(r.answered_at)).toISOString(),
+  };
+}
+
+function mapPgProgress(r: Record<string, unknown>): LessonProgress {
+  return {
+    id: String(r.id),
+    studentId: String(r.student_id),
+    lessonId: String(r.lesson_id),
+    watchedSeconds: Number(r.watched_seconds || 0),
+    viewedSlides: Array.isArray(r.viewed_slides) ? r.viewed_slides.map(Number) : [],
+    completedContent: Boolean(r.completed_content),
+    completedQuiz: Boolean(r.completed_quiz),
+    attendanceScore: Number(r.attendance_score || 0),
+    maxScore: Number(r.max_score || 10),
+    correctCount: Number(r.correct_count || 0),
+    wrongCount: Number(r.wrong_count || 0),
+    missedCount: Number(r.missed_count || 0),
+    totalPenalty: Number(r.total_penalty || 0),
+    status: r.status as LessonProgress["status"],
+    updatedAt: new Date(String(r.updated_at)).toISOString(),
+  };
+}
+
+function mapPgQna(r: Record<string, unknown>): StudentQuestion {
+  return {
+    id: String(r.id),
+    studentId: String(r.student_id),
+    studentEmail: String(r.student_email),
+    studentName: String(r.student_name),
+    studentCode: String(r.student_code || ""),
+    lessonId: r.lesson_id ? String(r.lesson_id) : null,
+    lessonTitle: r.lesson_title ? String(r.lesson_title) : null,
+    subject: String(r.subject),
+    content: String(r.content),
+    status: r.status as StudentQuestion["status"],
+    answer: r.answer ? String(r.answer) : null,
+    answeredBy: r.answered_by ? String(r.answered_by) : null,
+    answeredAt: r.answered_at ? new Date(String(r.answered_at)).toISOString() : null,
+    createdAt: new Date(String(r.created_at)).toISOString(),
+  };
+}
+
+function mapPgGame(r: Record<string, unknown>): ClassroomGame {
+  return {
+    id: String(r.id),
+    pinCode: String(r.pin_code),
+    title: String(r.title),
+    description: String(r.description || ""),
+    mode: r.mode as ClassroomGame["mode"],
+    targetClass: String(r.target_class || "all"),
+    status: r.status as ClassroomGame["status"],
+    bonusPoints: Number(r.bonus_points || 1),
+    timePerQuestionSeconds: Number(r.time_per_question_seconds || 15),
+    questions: Array.isArray(r.questions) ? r.questions : [],
+    pickedStudentIds: Array.isArray(r.picked_student_ids) ? r.picked_student_ids.map(String) : [],
+    createdBy: String(r.created_by),
+    createdAt: new Date(String(r.created_at)).toISOString(),
+    updatedAt: new Date(String(r.updated_at)).toISOString(),
+  };
+}
+
+function mapPgGameSub(r: Record<string, unknown>): GameSubmission {
+  return {
+    id: String(r.id),
+    gameId: String(r.game_id),
+    studentId: String(r.student_id),
+    studentCode: String(r.student_code || ""),
+    studentName: String(r.student_name || ""),
+    className: String(r.class_name || ""),
+    score: Number(r.score || 0),
+    correctCount: Number(r.correct_count || 0),
+    totalQuestions: Number(r.total_questions || 0),
+    bonusPointsAwarded: Number(r.bonus_points_awarded || 0),
+    source: r.source as GameSubmission["source"],
+    submittedAt: new Date(String(r.submitted_at)).toISOString(),
+  };
+}
+
+function mapPgExam(r: Record<string, unknown>): Exam {
+  return {
+    id: String(r.id),
+    title: String(r.title),
+    description: String(r.description || ""),
+    durationMinutes: Number(r.duration_minutes || 30),
+    maxScore: Number(r.max_score || 10),
+    shuffleQuestions: Boolean(r.shuffle_questions),
+    shuffleOptions: Boolean(r.shuffle_options),
+    awayWarningSeconds: Number(r.away_warning_seconds || 60),
+    maxAwayWarnings: Number(r.max_away_warnings || 3),
+    autoSubmitOnMaxWarnings: Boolean(r.auto_submit_on_max_warnings),
+    status: r.status as Exam["status"],
+    accessCode: String(r.access_code || ""),
+    questions: Array.isArray(r.questions) ? r.questions : [],
+    createdBy: String(r.created_by),
+    createdAt: new Date(String(r.created_at)).toISOString(),
+    updatedAt: new Date(String(r.updated_at)).toISOString(),
+  };
+}
+
+function mapPgExamSub(r: Record<string, unknown>): ExamSubmission {
+  return {
+    id: String(r.id),
+    examId: String(r.exam_id),
+    studentId: String(r.student_id),
+    studentCode: String(r.student_code || ""),
+    studentName: String(r.student_name || ""),
+    studentEmail: String(r.student_email || ""),
+    className: String(r.class_name || ""),
+    startedAt: new Date(String(r.started_at)).toISOString(),
+    deadlineAt: new Date(String(r.deadline_at)).toISOString(),
+    submittedAt: r.submitted_at ? new Date(String(r.submitted_at)).toISOString() : null,
+    status: r.status as ExamSubmission["status"],
+    answers: (r.answers && typeof r.answers === "object" ? r.answers : {}) as Record<string, number>,
+    score: Number(r.score || 0),
+    correctCount: Number(r.correct_count || 0),
+    totalQuestions: Number(r.total_questions || 0),
+    leaveCount: Number(r.leave_count || 0),
+    totalAwaySeconds: Number(r.total_away_seconds || 0),
+    maxSingleAwaySeconds: Number(r.max_single_away_seconds || 0),
+    warning60sTriggered: Boolean(r.warning_60s_triggered),
+    warningCount: Number(r.warning_count || 0),
+    violations: Array.isArray(r.violations) ? r.violations : [],
+    lastSyncedAt: new Date(String(r.last_synced_at)).toISOString(),
+  };
+}
+
+// =========================================================================
+// Unified Async Repository API
+// =========================================================================
+export const db = {
+  // ---------- USERS ----------
+  async findUserByEmail(email: string): Promise<User | null> {
+    const normalized = email.trim().toLowerCase();
+    if (USE_POSTGRES) {
+      await ensurePgSchema();
+      const { rows } = await getPgPool().query(
+        "SELECT * FROM users WHERE LOWER(email) = $1 LIMIT 1",
+        [normalized]
+      );
+      return rows[0] ? mapPgUser(rows[0]) : null;
+    }
+    const data = ensureLocalDb();
+    return data.users.find((u) => u.email.toLowerCase() === normalized) || null;
+  },
+
+  async findUserById(id: string): Promise<User | null> {
+    if (USE_POSTGRES) {
+      await ensurePgSchema();
+      const { rows } = await getPgPool().query("SELECT * FROM users WHERE id = $1 LIMIT 1", [id]);
+      return rows[0] ? mapPgUser(rows[0]) : null;
+    }
+    const data = ensureLocalDb();
+    return data.users.find((u) => u.id === id) || null;
+  },
+
+  async listStudents(): Promise<PublicUser[]> {
+    if (USE_POSTGRES) {
+      await ensurePgSchema();
+      const { rows } = await getPgPool().query(
+        "SELECT * FROM users WHERE role = 'student' ORDER BY student_code ASC, email ASC"
+      );
+      return rows.map((r) => toPublicUser(mapPgUser(r)));
+    }
+    const data = ensureLocalDb();
+    return data.users
+      .filter((u) => u.role === "student")
+      .sort((a, b) => a.studentCode.localeCompare(b.studentCode))
+      .map(toPublicUser);
+  },
+
+  async createUser(user: User): Promise<User> {
+    if (USE_POSTGRES) {
+      await ensurePgSchema();
+      await getPgPool().query(
+        `INSERT INTO users (id, email, full_name, student_code, class_name, role, password_hash, must_change_password, created_at, last_login_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+        [
+          user.id,
+          user.email.toLowerCase(),
+          user.fullName,
+          user.studentCode,
+          user.className,
+          user.role,
+          user.passwordHash,
+          user.mustChangePassword,
+          user.createdAt,
+          user.lastLoginAt,
+        ]
+      );
+      return user;
+    }
+    return withLocalWrite((store) => {
+      store.users.push({ ...user, email: user.email.toLowerCase() });
+      return user;
+    });
+  },
+
+  async updateUserLogin(userId: string): Promise<void> {
+    const now = new Date().toISOString();
+    if (USE_POSTGRES) {
+      await ensurePgSchema();
+      await getPgPool().query(
+        "UPDATE users SET last_login_at = $1, last_seen_at = $1 WHERE id = $2",
+        [now, userId]
+      );
+      return;
+    }
+    await withLocalWrite((store) => {
+      const u = store.users.find((item) => item.id === userId);
+      if (u) {
+        u.lastLoginAt = now;
+        u.lastSeenAt = now;
+      }
+    });
+  },
+
+  async touchUserPresence(userId: string): Promise<void> {
+    const now = new Date().toISOString();
+    if (USE_POSTGRES) {
+      await ensurePgSchema();
+      await getPgPool().query("UPDATE users SET last_seen_at = $1 WHERE id = $2", [now, userId]);
+      return;
+    }
+    await withLocalWrite((store) => {
+      const u = store.users.find((item) => item.id === userId);
+      if (u) u.lastSeenAt = now;
+    });
+  },
+
+  async listOnlineMembers(windowSeconds = 75): Promise<OnlineMember[]> {
+    const cutoffMs = Date.now() - windowSeconds * 1000;
+    const cutoffIso = new Date(cutoffMs).toISOString();
+    if (USE_POSTGRES) {
+      await ensurePgSchema();
+      const { rows } = await getPgPool().query(
+        `SELECT id, full_name, student_code, class_name, role, last_seen_at
+         FROM users
+         WHERE last_seen_at IS NOT NULL AND last_seen_at >= $1
+         ORDER BY CASE WHEN role='lecturer' THEN 0 ELSE 1 END, last_seen_at DESC`,
+        [cutoffIso]
+      );
+      return rows.map((r) => ({
+        id: String(r.id),
+        fullName: String(r.full_name),
+        studentCode: String(r.student_code || ""),
+        className: String(r.class_name || ""),
+        role: r.role as OnlineMember["role"],
+        lastSeenAt: new Date(String(r.last_seen_at)).toISOString(),
+      }));
+    }
+    return ensureLocalDb()
+      .users.filter((u) => u.lastSeenAt && new Date(u.lastSeenAt).getTime() >= cutoffMs)
+      .sort((a, b) => {
+        if (a.role !== b.role) return a.role === "lecturer" ? -1 : 1;
+        return (b.lastSeenAt || "").localeCompare(a.lastSeenAt || "");
+      })
+      .map((u) => ({
+        id: u.id,
+        fullName: u.fullName,
+        studentCode: u.studentCode,
+        className: u.className,
+        role: u.role,
+        lastSeenAt: u.lastSeenAt!,
+      }));
+  },
+
+  async listChatMessages(room: string, limit = 80): Promise<ChatMessage[]> {
+    if (USE_POSTGRES) {
+      await ensurePgSchema();
+      const { rows } = await getPgPool().query(
+        `SELECT * FROM (
+           SELECT * FROM chat_messages WHERE room = $1 ORDER BY created_at DESC LIMIT $2
+         ) sub ORDER BY created_at ASC`,
+        [room, limit]
+      );
+      return rows.map(mapPgChat);
+    }
+    return ensureLocalDb()
+      .chatMessages.filter((m) => m.room === room)
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+      .slice(-limit);
+  },
+
+  async createChatMessage(msg: ChatMessage): Promise<ChatMessage> {
+    if (USE_POSTGRES) {
+      await ensurePgSchema();
+      await getPgPool().query(
+        `INSERT INTO chat_messages (id, room, sender_id, sender_name, sender_code, sender_class, sender_role, content, pinned, created_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+        [
+          msg.id,
+          msg.room,
+          msg.senderId,
+          msg.senderName,
+          msg.senderCode,
+          msg.senderClass,
+          msg.senderRole,
+          msg.content,
+          Boolean(msg.pinned),
+          msg.createdAt,
+        ]
+      );
+      return msg;
+    }
+    return withLocalWrite((store) => {
+      store.chatMessages.push(msg);
+      if (store.chatMessages.length > 1000) {
+        store.chatMessages = store.chatMessages.slice(-1000);
+      }
+      return msg;
+    });
+  },
+
+  async deleteChatMessage(messageId: string): Promise<void> {
+    if (USE_POSTGRES) {
+      await ensurePgSchema();
+      await getPgPool().query("DELETE FROM chat_messages WHERE id = $1", [messageId]);
+      return;
+    }
+    await withLocalWrite((store) => {
+      store.chatMessages = store.chatMessages.filter((m) => m.id !== messageId);
+    });
+  },
+
+  async togglePinChatMessage(messageId: string): Promise<void> {
+    if (USE_POSTGRES) {
+      await ensurePgSchema();
+      await getPgPool().query("UPDATE chat_messages SET pinned = NOT pinned WHERE id = $1", [
+        messageId,
+      ]);
+      return;
+    }
+    await withLocalWrite((store) => {
+      const target = store.chatMessages.find((m) => m.id === messageId);
+      if (target) target.pinned = !target.pinned;
+    });
+  },
+
+  async updateUserPassword(
+    userId: string,
+    newPasswordHash: string,
+    mustChangePassword = false
+  ): Promise<void> {
+    if (USE_POSTGRES) {
+      await ensurePgSchema();
+      await getPgPool().query(
+        "UPDATE users SET password_hash = $1, must_change_password = $2 WHERE id = $3",
+        [newPasswordHash, mustChangePassword, userId]
+      );
+      return;
+    }
+    await withLocalWrite((store) => {
+      const u = store.users.find((item) => item.id === userId);
+      if (u) {
+        u.passwordHash = newPasswordHash;
+        u.mustChangePassword = mustChangePassword;
+      }
+    });
+  },
+
+  async deleteStudent(userId: string): Promise<void> {
+    if (USE_POSTGRES) {
+      await ensurePgSchema();
+      await getPgPool().query("DELETE FROM users WHERE id = $1 AND role = 'student'", [userId]);
+      return;
+    }
+    await withLocalWrite((store) => {
+      store.users = store.users.filter((u) => !(u.id === userId && u.role === "student"));
+      store.attempts = store.attempts.filter((a) => a.studentId !== userId);
+      store.progress = store.progress.filter((p) => p.studentId !== userId);
+      store.qna = store.qna.filter((q) => q.studentId !== userId);
+    });
+  },
+
+  // ---------- LESSONS ----------
+  async listLessons(includeUnpublished = false): Promise<Lesson[]> {
+    if (USE_POSTGRES) {
+      await ensurePgSchema();
+      const sql = includeUnpublished
+        ? "SELECT * FROM lessons ORDER BY created_at DESC"
+        : "SELECT * FROM lessons WHERE published = TRUE ORDER BY created_at DESC";
+      const { rows } = await getPgPool().query(sql);
+      return rows.map(mapPgLesson);
+    }
+    const data = ensureLocalDb();
+    return data.lessons
+      .filter((l) => (includeUnpublished ? true : l.published))
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  },
+
+  async getLessonById(lessonId: string): Promise<Lesson | null> {
+    if (USE_POSTGRES) {
+      await ensurePgSchema();
+      const { rows } = await getPgPool().query("SELECT * FROM lessons WHERE id = $1 LIMIT 1", [
+        lessonId,
+      ]);
+      return rows[0] ? mapPgLesson(rows[0]) : null;
+    }
+    const data = ensureLocalDb();
+    return data.lessons.find((l) => l.id === lessonId) || null;
+  },
+
+  async createLesson(lesson: Lesson, questions: Question[]): Promise<Lesson> {
+    if (USE_POSTGRES) {
+      await ensurePgSchema();
+      const pool = getPgPool();
+      await pool.query(
+        `INSERT INTO lessons (id, title, chapter, description, type, youtube_url, youtube_id, pptx_file_name, pptx_file_data, slides, duration_seconds, attendance_points, penalty_points, default_timeout_seconds, published, created_by, created_at, updated_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)`,
+        [
+          lesson.id,
+          lesson.title,
+          lesson.chapter,
+          lesson.description,
+          lesson.type,
+          lesson.youtubeUrl || null,
+          lesson.youtubeId || null,
+          lesson.pptxFileName || null,
+          lesson.pptxFileData || null,
+          JSON.stringify(lesson.slides || []),
+          lesson.durationSeconds,
+          lesson.attendancePoints,
+          lesson.penaltyPoints,
+          lesson.defaultTimeoutSeconds,
+          lesson.published,
+          lesson.createdBy,
+          lesson.createdAt,
+          lesson.updatedAt,
+        ]
+      );
+      for (const q of questions) {
+        await pool.query(
+          `INSERT INTO questions (id, lesson_id, order_index, prompt, options, correct_option_index, explanation, trigger_time_seconds, time_limit_seconds, points, penalty_points)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
+          [
+            q.id,
+            q.lessonId,
+            q.orderIndex,
+            q.prompt,
+            JSON.stringify(q.options),
+            q.correctOptionIndex,
+            q.explanation || "",
+            q.triggerTimeSeconds,
+            q.timeLimitSeconds,
+            q.points,
+            q.penaltyPoints,
+          ]
+        );
+      }
+      return lesson;
+    }
+    return withLocalWrite((store) => {
+      store.lessons.push(lesson);
+      store.questions.push(...questions);
+      return lesson;
+    });
+  },
+
+  async updateLesson(lesson: Lesson, questions?: Question[]): Promise<Lesson> {
+    if (USE_POSTGRES) {
+      await ensurePgSchema();
+      const pool = getPgPool();
+      await pool.query(
+        `UPDATE lessons
+         SET title=$1, chapter=$2, description=$3, youtube_url=$4, youtube_id=$5,
+             pptx_file_name=$6, pptx_file_data=$7, slides=$8, duration_seconds=$9,
+             attendance_points=$10, penalty_points=$11, default_timeout_seconds=$12,
+             published=$13, updated_at=$14
+         WHERE id=$15`,
+        [
+          lesson.title,
+          lesson.chapter,
+          lesson.description,
+          lesson.youtubeUrl || null,
+          lesson.youtubeId || null,
+          lesson.pptxFileName || null,
+          lesson.pptxFileData || null,
+          JSON.stringify(lesson.slides || []),
+          lesson.durationSeconds,
+          lesson.attendancePoints,
+          lesson.penaltyPoints,
+          lesson.defaultTimeoutSeconds,
+          lesson.published,
+          lesson.updatedAt,
+          lesson.id,
+        ]
+      );
+      if (questions) {
+        await pool.query("DELETE FROM questions WHERE lesson_id = $1", [lesson.id]);
+        for (const q of questions) {
+          await pool.query(
+            `INSERT INTO questions (id, lesson_id, order_index, prompt, options, correct_option_index, explanation, trigger_time_seconds, time_limit_seconds, points, penalty_points)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
+            [
+              q.id,
+              q.lessonId,
+              q.orderIndex,
+              q.prompt,
+              JSON.stringify(q.options),
+              q.correctOptionIndex,
+              q.explanation || "",
+              q.triggerTimeSeconds,
+              q.timeLimitSeconds,
+              q.points,
+              q.penaltyPoints,
+            ]
+          );
+        }
+      }
+      return lesson;
+    }
+    return withLocalWrite((store) => {
+      const idx = store.lessons.findIndex((l) => l.id === lesson.id);
+      if (idx >= 0) store.lessons[idx] = lesson;
+      if (questions) {
+        store.questions = store.questions.filter((q) => q.lessonId !== lesson.id);
+        store.questions.push(...questions);
+      }
+      return lesson;
+    });
+  },
+
+  async deleteLesson(lessonId: string): Promise<void> {
+    if (USE_POSTGRES) {
+      await ensurePgSchema();
+      await getPgPool().query("DELETE FROM lessons WHERE id = $1", [lessonId]);
+      return;
+    }
+    await withLocalWrite((store) => {
+      store.lessons = store.lessons.filter((l) => l.id !== lessonId);
+      store.questions = store.questions.filter((q) => q.lessonId !== lessonId);
+      store.attempts = store.attempts.filter((a) => a.lessonId !== lessonId);
+      store.progress = store.progress.filter((p) => p.lessonId !== lessonId);
+    });
+  },
+
+  // ---------- QUESTIONS ----------
+  async listQuestionsByLesson(lessonId: string): Promise<Question[]> {
+    if (USE_POSTGRES) {
+      await ensurePgSchema();
+      const { rows } = await getPgPool().query(
+        "SELECT * FROM questions WHERE lesson_id = $1 ORDER BY order_index ASC",
+        [lessonId]
+      );
+      return rows.map(mapPgQuestion);
+    }
+    const data = ensureLocalDb();
+    return data.questions
+      .filter((q) => q.lessonId === lessonId)
+      .sort((a, b) => a.orderIndex - b.orderIndex);
+  },
+
+  async listAllQuestions(): Promise<Question[]> {
+    if (USE_POSTGRES) {
+      await ensurePgSchema();
+      const { rows } = await getPgPool().query(
+        "SELECT * FROM questions ORDER BY lesson_id, order_index ASC"
+      );
+      return rows.map(mapPgQuestion);
+    }
+    const data = ensureLocalDb();
+    return [...data.questions].sort((a, b) => a.orderIndex - b.orderIndex);
+  },
+
+  async getQuestionById(questionId: string): Promise<Question | null> {
+    if (USE_POSTGRES) {
+      await ensurePgSchema();
+      const { rows } = await getPgPool().query("SELECT * FROM questions WHERE id = $1 LIMIT 1", [
+        questionId,
+      ]);
+      return rows[0] ? mapPgQuestion(rows[0]) : null;
+    }
+    const data = ensureLocalDb();
+    return data.questions.find((q) => q.id === questionId) || null;
+  },
+
+  // ---------- ATTEMPTS & PROGRESS (Strictly scoped per studentId) ----------
+  async listStudentAttempts(studentId: string, lessonId?: string): Promise<Attempt[]> {
+    if (USE_POSTGRES) {
+      await ensurePgSchema();
+      const sql = lessonId
+        ? "SELECT * FROM attempts WHERE student_id = $1 AND lesson_id = $2 ORDER BY answered_at ASC"
+        : "SELECT * FROM attempts WHERE student_id = $1 ORDER BY answered_at ASC";
+      const params = lessonId ? [studentId, lessonId] : [studentId];
+      const { rows } = await getPgPool().query(sql, params);
+      return rows.map(mapPgAttempt);
+    }
+    const data = ensureLocalDb();
+    return data.attempts.filter(
+      (a) => a.studentId === studentId && (!lessonId || a.lessonId === lessonId)
+    );
+  },
+
+  async listAllAttempts(): Promise<Attempt[]> {
+    if (USE_POSTGRES) {
+      await ensurePgSchema();
+      const { rows } = await getPgPool().query("SELECT * FROM attempts ORDER BY answered_at DESC");
+      return rows.map(mapPgAttempt);
+    }
+    return ensureLocalDb().attempts;
+  },
+
+  async upsertAttemptAndRecalculateProgress(attempt: Attempt): Promise<{
+    attempt: Attempt;
+    progress: LessonProgress;
+  }> {
+    const lesson = await this.getLessonById(attempt.lessonId);
+    const questions = await this.listQuestionsByLesson(attempt.lessonId);
+    const maxScore = questions.reduce((sum, q) => sum + q.points, 0) || lesson?.attendancePoints || 10;
+
+    if (USE_POSTGRES) {
+      await ensurePgSchema();
+      const pool = getPgPool();
+      await pool.query(
+        `INSERT INTO attempts (id, student_id, lesson_id, question_id, selected_option_index, is_correct, status, score_delta, response_time_ms, answered_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+         ON CONFLICT (student_id, question_id)
+         DO UPDATE SET selected_option_index = EXCLUDED.selected_option_index,
+                       is_correct = EXCLUDED.is_correct,
+                       status = EXCLUDED.status,
+                       score_delta = EXCLUDED.score_delta,
+                       response_time_ms = EXCLUDED.response_time_ms,
+                       answered_at = EXCLUDED.answered_at`,
+        [
+          attempt.id,
+          attempt.studentId,
+          attempt.lessonId,
+          attempt.questionId,
+          attempt.selectedOptionIndex,
+          attempt.isCorrect,
+          attempt.status,
+          attempt.scoreDelta,
+          attempt.responseTimeMs,
+          attempt.answeredAt,
+        ]
+      );
+
+      const lessonAttempts = await this.listStudentAttempts(attempt.studentId, attempt.lessonId);
+      const existingProgress = await this.getStudentLessonProgress(
+        attempt.studentId,
+        attempt.lessonId
+      );
+      const calc = computeProgressMetrics(
+        attempt.studentId,
+        attempt.lessonId,
+        lessonAttempts,
+        questions.length,
+        maxScore,
+        existingProgress
+      );
+
+      await pool.query(
+        `INSERT INTO lesson_progress (id, student_id, lesson_id, watched_seconds, viewed_slides, completed_content, completed_quiz, attendance_score, max_score, correct_count, wrong_count, missed_count, total_penalty, status, updated_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
+         ON CONFLICT (student_id, lesson_id)
+         DO UPDATE SET completed_quiz = EXCLUDED.completed_quiz,
+                       attendance_score = EXCLUDED.attendance_score,
+                       max_score = EXCLUDED.max_score,
+                       correct_count = EXCLUDED.correct_count,
+                       wrong_count = EXCLUDED.wrong_count,
+                       missed_count = EXCLUDED.missed_count,
+                       total_penalty = EXCLUDED.total_penalty,
+                       status = EXCLUDED.status,
+                       updated_at = EXCLUDED.updated_at`,
+        [
+          calc.id,
+          calc.studentId,
+          calc.lessonId,
+          calc.watchedSeconds,
+          JSON.stringify(calc.viewedSlides),
+          calc.completedContent,
+          calc.completedQuiz,
+          calc.attendanceScore,
+          calc.maxScore,
+          calc.correctCount,
+          calc.wrongCount,
+          calc.missedCount,
+          calc.totalPenalty,
+          calc.status,
+          calc.updatedAt,
+        ]
+      );
+      return { attempt, progress: calc };
+    }
+
+    return withLocalWrite((store) => {
+      const existingIdx = store.attempts.findIndex(
+        (a) => a.studentId === attempt.studentId && a.questionId === attempt.questionId
+      );
+      if (existingIdx >= 0) {
+        store.attempts[existingIdx] = attempt;
+      } else {
+        store.attempts.push(attempt);
+      }
+
+      const lessonAttempts = store.attempts.filter(
+        (a) => a.studentId === attempt.studentId && a.lessonId === attempt.lessonId
+      );
+      const existingProgress =
+        store.progress.find(
+          (p) => p.studentId === attempt.studentId && p.lessonId === attempt.lessonId
+        ) || null;
+
+      const calc = computeProgressMetrics(
+        attempt.studentId,
+        attempt.lessonId,
+        lessonAttempts,
+        questions.length,
+        maxScore,
+        existingProgress
+      );
+
+      const pIdx = store.progress.findIndex(
+        (p) => p.studentId === attempt.studentId && p.lessonId === attempt.lessonId
+      );
+      if (pIdx >= 0) {
+        store.progress[pIdx] = calc;
+      } else {
+        store.progress.push(calc);
+      }
+      return { attempt, progress: calc };
+    });
+  },
+
+  async updateContentProgress(
+    studentId: string,
+    lessonId: string,
+    patch: {
+      watchedSeconds?: number;
+      viewedSlides?: number[];
+      completedContent?: boolean;
+    }
+  ): Promise<LessonProgress> {
+    const questions = await this.listQuestionsByLesson(lessonId);
+    const lesson = await this.getLessonById(lessonId);
+    const maxScore = questions.reduce((sum, q) => sum + q.points, 0) || lesson?.attendancePoints || 10;
+    const now = new Date().toISOString();
+
+    if (USE_POSTGRES) {
+      await ensurePgSchema();
+      const existing = await this.getStudentLessonProgress(studentId, lessonId);
+      const mergedSlides = Array.from(
+        new Set([...(existing?.viewedSlides || []), ...(patch.viewedSlides || [])])
+      ).sort((a, b) => a - b);
+      const watchedSeconds = Math.max(existing?.watchedSeconds || 0, patch.watchedSeconds || 0);
+      const completedContent = Boolean(existing?.completedContent || patch.completedContent);
+      const completedQuiz = existing?.completedQuiz || false;
+      const status: LessonProgress["status"] =
+        completedQuiz && (completedContent || lesson?.type === "youtube")
+          ? "completed"
+          : "in_progress";
+
+      const next: LessonProgress = {
+        id: existing?.id || generateId("prg"),
+        studentId,
+        lessonId,
+        watchedSeconds,
+        viewedSlides: mergedSlides,
+        completedContent,
+        completedQuiz,
+        attendanceScore: existing?.attendanceScore || 0,
+        maxScore,
+        correctCount: existing?.correctCount || 0,
+        wrongCount: existing?.wrongCount || 0,
+        missedCount: existing?.missedCount || 0,
+        totalPenalty: existing?.totalPenalty || 0,
+        status,
+        updatedAt: now,
+      };
+
+      await getPgPool().query(
+        `INSERT INTO lesson_progress (id, student_id, lesson_id, watched_seconds, viewed_slides, completed_content, completed_quiz, attendance_score, max_score, correct_count, wrong_count, missed_count, total_penalty, status, updated_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
+         ON CONFLICT (student_id, lesson_id)
+         DO UPDATE SET watched_seconds = EXCLUDED.watched_seconds,
+                       viewed_slides = EXCLUDED.viewed_slides,
+                       completed_content = EXCLUDED.completed_content,
+                       status = EXCLUDED.status,
+                       updated_at = EXCLUDED.updated_at`,
+        [
+          next.id,
+          next.studentId,
+          next.lessonId,
+          next.watchedSeconds,
+          JSON.stringify(next.viewedSlides),
+          next.completedContent,
+          next.completedQuiz,
+          next.attendanceScore,
+          next.maxScore,
+          next.correctCount,
+          next.wrongCount,
+          next.missedCount,
+          next.totalPenalty,
+          next.status,
+          next.updatedAt,
+        ]
+      );
+      return next;
+    }
+
+    return withLocalWrite((store) => {
+      const idx = store.progress.findIndex(
+        (p) => p.studentId === studentId && p.lessonId === lessonId
+      );
+      const existing = idx >= 0 ? store.progress[idx] : null;
+      const mergedSlides = Array.from(
+        new Set([...(existing?.viewedSlides || []), ...(patch.viewedSlides || [])])
+      ).sort((a, b) => a - b);
+      const watchedSeconds = Math.max(existing?.watchedSeconds || 0, patch.watchedSeconds || 0);
+      const completedContent = Boolean(existing?.completedContent || patch.completedContent);
+      const completedQuiz = existing?.completedQuiz || false;
+      const status: LessonProgress["status"] =
+        completedQuiz && (completedContent || lesson?.type === "youtube")
+          ? "completed"
+          : "in_progress";
+
+      const next: LessonProgress = {
+        id: existing?.id || generateId("prg"),
+        studentId,
+        lessonId,
+        watchedSeconds,
+        viewedSlides: mergedSlides,
+        completedContent,
+        completedQuiz,
+        attendanceScore: existing?.attendanceScore || 0,
+        maxScore,
+        correctCount: existing?.correctCount || 0,
+        wrongCount: existing?.wrongCount || 0,
+        missedCount: existing?.missedCount || 0,
+        totalPenalty: existing?.totalPenalty || 0,
+        status,
+        updatedAt: now,
+      };
+      if (idx >= 0) store.progress[idx] = next;
+      else store.progress.push(next);
+      return next;
+    });
+  },
+
+  async getStudentLessonProgress(
+    studentId: string,
+    lessonId: string
+  ): Promise<LessonProgress | null> {
+    if (USE_POSTGRES) {
+      await ensurePgSchema();
+      const { rows } = await getPgPool().query(
+        "SELECT * FROM lesson_progress WHERE student_id = $1 AND lesson_id = $2 LIMIT 1",
+        [studentId, lessonId]
+      );
+      return rows[0] ? mapPgProgress(rows[0]) : null;
+    }
+    const data = ensureLocalDb();
+    return (
+      data.progress.find((p) => p.studentId === studentId && p.lessonId === lessonId) || null
+    );
+  },
+
+  async listStudentProgress(studentId: string): Promise<LessonProgress[]> {
+    if (USE_POSTGRES) {
+      await ensurePgSchema();
+      const { rows } = await getPgPool().query(
+        "SELECT * FROM lesson_progress WHERE student_id = $1",
+        [studentId]
+      );
+      return rows.map(mapPgProgress);
+    }
+    return ensureLocalDb().progress.filter((p) => p.studentId === studentId);
+  },
+
+  async listAllProgress(): Promise<LessonProgress[]> {
+    if (USE_POSTGRES) {
+      await ensurePgSchema();
+      const { rows } = await getPgPool().query("SELECT * FROM lesson_progress");
+      return rows.map(mapPgProgress);
+    }
+    return ensureLocalDb().progress;
+  },
+
+  // ---------- Q&A (Strictly private per student; lecturer sees all) ----------
+  async listQnaForStudent(studentId: string): Promise<StudentQuestion[]> {
+    if (USE_POSTGRES) {
+      await ensurePgSchema();
+      const { rows } = await getPgPool().query(
+        "SELECT * FROM student_qna WHERE student_id = $1 ORDER BY created_at DESC",
+        [studentId]
+      );
+      return rows.map(mapPgQna);
+    }
+    return ensureLocalDb()
+      .qna.filter((q) => q.studentId === studentId)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  },
+
+  async listAllQna(): Promise<StudentQuestion[]> {
+    if (USE_POSTGRES) {
+      await ensurePgSchema();
+      const { rows } = await getPgPool().query(
+        "SELECT * FROM student_qna ORDER BY CASE WHEN status='pending' THEN 0 ELSE 1 END, created_at DESC"
+      );
+      return rows.map(mapPgQna);
+    }
+    return [...ensureLocalDb().qna].sort((a, b) => {
+      if (a.status !== b.status) return a.status === "pending" ? -1 : 1;
+      return b.createdAt.localeCompare(a.createdAt);
+    });
+  },
+
+  async createQna(item: StudentQuestion): Promise<StudentQuestion> {
+    if (USE_POSTGRES) {
+      await ensurePgSchema();
+      await getPgPool().query(
+        `INSERT INTO student_qna (id, student_id, student_email, student_name, student_code, lesson_id, lesson_title, subject, content, status, answer, answered_by, answered_at, created_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
+        [
+          item.id,
+          item.studentId,
+          item.studentEmail,
+          item.studentName,
+          item.studentCode,
+          item.lessonId,
+          item.lessonTitle,
+          item.subject,
+          item.content,
+          item.status,
+          item.answer,
+          item.answeredBy,
+          item.answeredAt,
+          item.createdAt,
+        ]
+      );
+      return item;
+    }
+    return withLocalWrite((store) => {
+      store.qna.unshift(item);
+      return item;
+    });
+  },
+
+  async answerQna(
+    qnaId: string,
+    answer: string,
+    answeredBy: string
+  ): Promise<StudentQuestion | null> {
+    const now = new Date().toISOString();
+    if (USE_POSTGRES) {
+      await ensurePgSchema();
+      const { rows } = await getPgPool().query(
+        `UPDATE student_qna SET answer=$1, answered_by=$2, answered_at=$3, status='answered'
+         WHERE id=$4 RETURNING *`,
+        [answer, answeredBy, now, qnaId]
+      );
+      return rows[0] ? mapPgQna(rows[0]) : null;
+    }
+    return withLocalWrite((store) => {
+      const target = store.qna.find((q) => q.id === qnaId);
+      if (!target) return null;
+      target.answer = answer;
+      target.answeredBy = answeredBy;
+      target.answeredAt = now;
+      target.status = "answered";
+      return target;
+    });
+  },
+
+  // ---------- SETTINGS ----------
+  async getSettings(): Promise<SystemSettings> {
+    if (USE_POSTGRES) {
+      await ensurePgSchema();
+      const { rows } = await getPgPool().query("SELECT * FROM system_settings WHERE id = 1");
+      if (rows[0]) {
+        const r = rows[0];
+        return {
+          googleSheetWebhookUrl: String(r.google_sheet_webhook_url || ""),
+          googleSheetAutoSync: Boolean(r.google_sheet_auto_sync),
+          lastSheetSyncAt: r.last_sheet_sync_at
+            ? new Date(String(r.last_sheet_sync_at)).toISOString()
+            : null,
+          courseName: String(r.course_name || "Pháp luật Đại cương"),
+          academicYear: String(r.academic_year || "2026 - 2027"),
+          semester: String(r.semester || "Học kỳ 1"),
+          defaultPenaltyPoints: Number(r.default_penalty_points || 2),
+          defaultQuestionTimeSeconds: Number(r.default_question_time_seconds || 8),
+        };
+      }
+    }
+    return ensureLocalDb().settings;
+  },
+
+  async updateSettings(patch: Partial<SystemSettings>): Promise<SystemSettings> {
+    const current = await this.getSettings();
+    const next: SystemSettings = { ...current, ...patch };
+    if (USE_POSTGRES) {
+      await ensurePgSchema();
+      await getPgPool().query(
+        `INSERT INTO system_settings (id, google_sheet_webhook_url, google_sheet_auto_sync, last_sheet_sync_at, course_name, academic_year, semester, default_penalty_points, default_question_time_seconds)
+         VALUES (1,$1,$2,$3,$4,$5,$6,$7,$8)
+         ON CONFLICT (id) DO UPDATE SET
+           google_sheet_webhook_url=EXCLUDED.google_sheet_webhook_url,
+           google_sheet_auto_sync=EXCLUDED.google_sheet_auto_sync,
+           last_sheet_sync_at=EXCLUDED.last_sheet_sync_at,
+           course_name=EXCLUDED.course_name,
+           academic_year=EXCLUDED.academic_year,
+           semester=EXCLUDED.semester,
+           default_penalty_points=EXCLUDED.default_penalty_points,
+           default_question_time_seconds=EXCLUDED.default_question_time_seconds`,
+        [
+          next.googleSheetWebhookUrl,
+          next.googleSheetAutoSync,
+          next.lastSheetSyncAt,
+          next.courseName,
+          next.academicYear,
+          next.semester,
+          next.defaultPenaltyPoints,
+          next.defaultQuestionTimeSeconds,
+        ]
+      );
+      return next;
+    }
+    return withLocalWrite((store) => {
+      store.settings = next;
+      return next;
+    });
+  },
+
+  // ---------- CLASSROOM GAMES ----------
+  async listGames(): Promise<ClassroomGame[]> {
+    if (USE_POSTGRES) {
+      await ensurePgSchema();
+      const { rows } = await getPgPool().query(
+        "SELECT * FROM classroom_games ORDER BY created_at DESC"
+      );
+      return rows.map(mapPgGame);
+    }
+    return [...ensureLocalDb().games].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  },
+
+  async getGameById(gameId: string): Promise<ClassroomGame | null> {
+    if (USE_POSTGRES) {
+      await ensurePgSchema();
+      const { rows } = await getPgPool().query("SELECT * FROM classroom_games WHERE id=$1 LIMIT 1", [
+        gameId,
+      ]);
+      return rows[0] ? mapPgGame(rows[0]) : null;
+    }
+    return ensureLocalDb().games.find((g) => g.id === gameId) || null;
+  },
+
+  async getGameByPin(pinCode: string): Promise<ClassroomGame | null> {
+    const pin = pinCode.trim().toUpperCase();
+    if (USE_POSTGRES) {
+      await ensurePgSchema();
+      const { rows } = await getPgPool().query(
+        "SELECT * FROM classroom_games WHERE UPPER(pin_code)=$1 LIMIT 1",
+        [pin]
+      );
+      return rows[0] ? mapPgGame(rows[0]) : null;
+    }
+    return ensureLocalDb().games.find((g) => g.pinCode.toUpperCase() === pin) || null;
+  },
+
+  async createGame(game: ClassroomGame): Promise<ClassroomGame> {
+    if (USE_POSTGRES) {
+      await ensurePgSchema();
+      await getPgPool().query(
+        `INSERT INTO classroom_games (id, pin_code, title, description, mode, target_class, status, bonus_points, time_per_question_seconds, questions, picked_student_ids, created_by, created_at, updated_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
+        [
+          game.id,
+          game.pinCode.toUpperCase(),
+          game.title,
+          game.description,
+          game.mode,
+          game.targetClass,
+          game.status,
+          game.bonusPoints,
+          game.timePerQuestionSeconds,
+          JSON.stringify(game.questions),
+          JSON.stringify(game.pickedStudentIds),
+          game.createdBy,
+          game.createdAt,
+          game.updatedAt,
+        ]
+      );
+      return game;
+    }
+    return withLocalWrite((store) => {
+      store.games.unshift({ ...game, pinCode: game.pinCode.toUpperCase() });
+      return game;
+    });
+  },
+
+  async updateGame(game: ClassroomGame): Promise<ClassroomGame> {
+    if (USE_POSTGRES) {
+      await ensurePgSchema();
+      await getPgPool().query(
+        `UPDATE classroom_games SET title=$1, description=$2, status=$3, bonus_points=$4, time_per_question_seconds=$5, questions=$6, picked_student_ids=$7, updated_at=$8 WHERE id=$9`,
+        [
+          game.title,
+          game.description,
+          game.status,
+          game.bonusPoints,
+          game.timePerQuestionSeconds,
+          JSON.stringify(game.questions),
+          JSON.stringify(game.pickedStudentIds),
+          game.updatedAt,
+          game.id,
+        ]
+      );
+      return game;
+    }
+    return withLocalWrite((store) => {
+      const idx = store.games.findIndex((g) => g.id === game.id);
+      if (idx >= 0) store.games[idx] = game;
+      return game;
+    });
+  },
+
+  async deleteGame(gameId: string): Promise<void> {
+    if (USE_POSTGRES) {
+      await ensurePgSchema();
+      await getPgPool().query("DELETE FROM classroom_games WHERE id=$1", [gameId]);
+      return;
+    }
+    await withLocalWrite((store) => {
+      store.games = store.games.filter((g) => g.id !== gameId);
+      store.gameSubmissions = store.gameSubmissions.filter((s) => s.gameId !== gameId);
+    });
+  },
+
+  async listGameSubmissionsByGame(gameId: string): Promise<GameSubmission[]> {
+    if (USE_POSTGRES) {
+      await ensurePgSchema();
+      const { rows } = await getPgPool().query(
+        "SELECT * FROM game_submissions WHERE game_id=$1 ORDER BY score DESC, submitted_at ASC",
+        [gameId]
+      );
+      return rows.map(mapPgGameSub);
+    }
+    return ensureLocalDb()
+      .gameSubmissions.filter((s) => s.gameId === gameId)
+      .sort((a, b) => b.score - a.score || a.submittedAt.localeCompare(b.submittedAt));
+  },
+
+  async listGameSubmissionsByStudent(studentId: string): Promise<GameSubmission[]> {
+    if (USE_POSTGRES) {
+      await ensurePgSchema();
+      const { rows } = await getPgPool().query(
+        "SELECT * FROM game_submissions WHERE student_id=$1 ORDER BY submitted_at DESC",
+        [studentId]
+      );
+      return rows.map(mapPgGameSub);
+    }
+    return ensureLocalDb()
+      .gameSubmissions.filter((s) => s.studentId === studentId)
+      .sort((a, b) => b.submittedAt.localeCompare(a.submittedAt));
+  },
+
+  async listAllGameSubmissions(): Promise<GameSubmission[]> {
+    if (USE_POSTGRES) {
+      await ensurePgSchema();
+      const { rows } = await getPgPool().query(
+        "SELECT * FROM game_submissions ORDER BY submitted_at DESC"
+      );
+      return rows.map(mapPgGameSub);
+    }
+    return ensureLocalDb().gameSubmissions;
+  },
+
+  async upsertGameSubmission(sub: GameSubmission): Promise<GameSubmission> {
+    if (USE_POSTGRES) {
+      await ensurePgSchema();
+      await getPgPool().query(
+        `INSERT INTO game_submissions (id, game_id, student_id, student_code, student_name, class_name, score, correct_count, total_questions, bonus_points_awarded, source, submitted_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+         ON CONFLICT (game_id, student_id)
+         DO UPDATE SET score = GREATEST(game_submissions.score, EXCLUDED.score),
+                       correct_count = GREATEST(game_submissions.correct_count, EXCLUDED.correct_count),
+                       bonus_points_awarded = GREATEST(game_submissions.bonus_points_awarded, EXCLUDED.bonus_points_awarded),
+                       submitted_at = EXCLUDED.submitted_at`,
+        [
+          sub.id,
+          sub.gameId,
+          sub.studentId,
+          sub.studentCode,
+          sub.studentName,
+          sub.className,
+          sub.score,
+          sub.correctCount,
+          sub.totalQuestions,
+          sub.bonusPointsAwarded,
+          sub.source,
+          sub.submittedAt,
+        ]
+      );
+      return sub;
+    }
+    return withLocalWrite((store) => {
+      const idx = store.gameSubmissions.findIndex(
+        (s) => s.gameId === sub.gameId && s.studentId === sub.studentId
+      );
+      if (idx >= 0) {
+        const prev = store.gameSubmissions[idx];
+        store.gameSubmissions[idx] = {
+          ...sub,
+          score: Math.max(prev.score, sub.score),
+          correctCount: Math.max(prev.correctCount, sub.correctCount),
+          bonusPointsAwarded: Math.max(prev.bonusPointsAwarded, sub.bonusPointsAwarded),
+        };
+      } else {
+        store.gameSubmissions.push(sub);
+      }
+      return sub;
+    });
+  },
+
+  // ---------- 400-STUDENT EXAMS & ANTI-LEAVE PROCTORING ----------
+  async listExams(onlyOpen = false): Promise<Exam[]> {
+    if (USE_POSTGRES) {
+      await ensurePgSchema();
+      const sql = onlyOpen
+        ? "SELECT * FROM exams WHERE status='open' ORDER BY created_at DESC"
+        : "SELECT * FROM exams ORDER BY created_at DESC";
+      const { rows } = await getPgPool().query(sql);
+      return rows.map(mapPgExam);
+    }
+    return ensureLocalDb()
+      .exams.filter((e) => (onlyOpen ? e.status === "open" : true))
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  },
+
+  async getExamById(examId: string): Promise<Exam | null> {
+    if (USE_POSTGRES) {
+      await ensurePgSchema();
+      const { rows } = await getPgPool().query("SELECT * FROM exams WHERE id=$1 LIMIT 1", [examId]);
+      return rows[0] ? mapPgExam(rows[0]) : null;
+    }
+    return ensureLocalDb().exams.find((e) => e.id === examId) || null;
+  },
+
+  async createExam(exam: Exam): Promise<Exam> {
+    if (USE_POSTGRES) {
+      await ensurePgSchema();
+      await getPgPool().query(
+        `INSERT INTO exams (id, title, description, duration_minutes, max_score, shuffle_questions, shuffle_options, away_warning_seconds, max_away_warnings, auto_submit_on_max_warnings, status, access_code, questions, created_by, created_at, updated_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)`,
+        [
+          exam.id,
+          exam.title,
+          exam.description,
+          exam.durationMinutes,
+          exam.maxScore,
+          exam.shuffleQuestions,
+          exam.shuffleOptions,
+          exam.awayWarningSeconds,
+          exam.maxAwayWarnings,
+          exam.autoSubmitOnMaxWarnings,
+          exam.status,
+          exam.accessCode,
+          JSON.stringify(exam.questions),
+          exam.createdBy,
+          exam.createdAt,
+          exam.updatedAt,
+        ]
+      );
+      return exam;
+    }
+    return withLocalWrite((store) => {
+      store.exams.unshift(exam);
+      return exam;
+    });
+  },
+
+  async updateExam(exam: Exam): Promise<Exam> {
+    if (USE_POSTGRES) {
+      await ensurePgSchema();
+      await getPgPool().query(
+        `UPDATE exams SET title=$1, description=$2, duration_minutes=$3, max_score=$4, shuffle_questions=$5, shuffle_options=$6, away_warning_seconds=$7, max_away_warnings=$8, auto_submit_on_max_warnings=$9, status=$10, access_code=$11, questions=$12, updated_at=$13 WHERE id=$14`,
+        [
+          exam.title,
+          exam.description,
+          exam.durationMinutes,
+          exam.maxScore,
+          exam.shuffleQuestions,
+          exam.shuffleOptions,
+          exam.awayWarningSeconds,
+          exam.maxAwayWarnings,
+          exam.autoSubmitOnMaxWarnings,
+          exam.status,
+          exam.accessCode,
+          JSON.stringify(exam.questions),
+          exam.updatedAt,
+          exam.id,
+        ]
+      );
+      return exam;
+    }
+    return withLocalWrite((store) => {
+      const idx = store.exams.findIndex((e) => e.id === exam.id);
+      if (idx >= 0) store.exams[idx] = exam;
+      return exam;
+    });
+  },
+
+  async deleteExam(examId: string): Promise<void> {
+    if (USE_POSTGRES) {
+      await ensurePgSchema();
+      await getPgPool().query("DELETE FROM exams WHERE id=$1", [examId]);
+      return;
+    }
+    await withLocalWrite((store) => {
+      store.exams = store.exams.filter((e) => e.id !== examId);
+      store.examSubmissions = store.examSubmissions.filter((s) => s.examId !== examId);
+    });
+  },
+
+  async getExamSubmission(examId: string, studentId: string): Promise<ExamSubmission | null> {
+    if (USE_POSTGRES) {
+      await ensurePgSchema();
+      const { rows } = await getPgPool().query(
+        "SELECT * FROM exam_submissions WHERE exam_id=$1 AND student_id=$2 LIMIT 1",
+        [examId, studentId]
+      );
+      return rows[0] ? mapPgExamSub(rows[0]) : null;
+    }
+    return (
+      ensureLocalDb().examSubmissions.find(
+        (s) => s.examId === examId && s.studentId === studentId
+      ) || null
+    );
+  },
+
+  async listExamSubmissionsByExam(examId: string): Promise<ExamSubmission[]> {
+    if (USE_POSTGRES) {
+      await ensurePgSchema();
+      const { rows } = await getPgPool().query(
+        "SELECT * FROM exam_submissions WHERE exam_id=$1 ORDER BY warning_60s_triggered DESC, total_away_seconds DESC, score DESC",
+        [examId]
+      );
+      return rows.map(mapPgExamSub);
+    }
+    return ensureLocalDb()
+      .examSubmissions.filter((s) => s.examId === examId)
+      .sort(
+        (a, b) =>
+          Number(b.warning60sTriggered) - Number(a.warning60sTriggered) ||
+          b.totalAwaySeconds - a.totalAwaySeconds ||
+          b.score - a.score
+      );
+  },
+
+  async listExamSubmissionsByStudent(studentId: string): Promise<ExamSubmission[]> {
+    if (USE_POSTGRES) {
+      await ensurePgSchema();
+      const { rows } = await getPgPool().query(
+        "SELECT * FROM exam_submissions WHERE student_id=$1 ORDER BY started_at DESC",
+        [studentId]
+      );
+      return rows.map(mapPgExamSub);
+    }
+    return ensureLocalDb()
+      .examSubmissions.filter((s) => s.studentId === studentId)
+      .sort((a, b) => b.startedAt.localeCompare(a.startedAt));
+  },
+
+  async listAllExamSubmissions(): Promise<ExamSubmission[]> {
+    if (USE_POSTGRES) {
+      await ensurePgSchema();
+      const { rows } = await getPgPool().query(
+        "SELECT * FROM exam_submissions ORDER BY last_synced_at DESC"
+      );
+      return rows.map(mapPgExamSub);
+    }
+    return ensureLocalDb().examSubmissions;
+  },
+
+  async upsertExamSubmission(sub: ExamSubmission): Promise<ExamSubmission> {
+    if (USE_POSTGRES) {
+      await ensurePgSchema();
+      await getPgPool().query(
+        `INSERT INTO exam_submissions (id, exam_id, student_id, student_code, student_name, student_email, class_name, started_at, deadline_at, submitted_at, status, answers, score, correct_count, total_questions, leave_count, total_away_seconds, max_single_away_seconds, warning_60s_triggered, warning_count, violations, last_synced_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22)
+         ON CONFLICT (exam_id, student_id)
+         DO UPDATE SET submitted_at=EXCLUDED.submitted_at,
+                       status=EXCLUDED.status,
+                       answers=EXCLUDED.answers,
+                       score=EXCLUDED.score,
+                       correct_count=EXCLUDED.correct_count,
+                       leave_count=EXCLUDED.leave_count,
+                       total_away_seconds=EXCLUDED.total_away_seconds,
+                       max_single_away_seconds=EXCLUDED.max_single_away_seconds,
+                       warning_60s_triggered=EXCLUDED.warning_60s_triggered,
+                       warning_count=EXCLUDED.warning_count,
+                       violations=EXCLUDED.violations,
+                       last_synced_at=EXCLUDED.last_synced_at`,
+        [
+          sub.id,
+          sub.examId,
+          sub.studentId,
+          sub.studentCode,
+          sub.studentName,
+          sub.studentEmail,
+          sub.className,
+          sub.startedAt,
+          sub.deadlineAt,
+          sub.submittedAt,
+          sub.status,
+          JSON.stringify(sub.answers),
+          sub.score,
+          sub.correctCount,
+          sub.totalQuestions,
+          sub.leaveCount,
+          sub.totalAwaySeconds,
+          sub.maxSingleAwaySeconds,
+          sub.warning60sTriggered,
+          sub.warningCount,
+          JSON.stringify(sub.violations),
+          sub.lastSyncedAt,
+        ]
+      );
+      return sub;
+    }
+    return withLocalWrite((store) => {
+      const idx = store.examSubmissions.findIndex(
+        (s) => s.examId === sub.examId && s.studentId === sub.studentId
+      );
+      if (idx >= 0) store.examSubmissions[idx] = sub;
+      else store.examSubmissions.push(sub);
+      return sub;
+    });
+  },
+};
+
+function computeProgressMetrics(
+  studentId: string,
+  lessonId: string,
+  attempts: Attempt[],
+  totalQuestions: number,
+  maxScore: number,
+  existing: LessonProgress | null
+): LessonProgress {
+  let rawScore = 0;
+  let correctCount = 0;
+  let wrongCount = 0;
+  let missedCount = 0;
+  let totalPenalty = 0;
+
+  for (const a of attempts) {
+    rawScore += a.scoreDelta;
+    if (a.status === "answered_correct") correctCount += 1;
+    else if (a.status === "answered_wrong") wrongCount += 1;
+    else {
+      missedCount += 1;
+      totalPenalty += Math.abs(a.scoreDelta);
+    }
+  }
+
+  // Round cleanly to 2 decimals; allow negative penalties to visibly deduct score, floored at 0 for lesson score while tracking totalPenalty clearly
+  const attendanceScore = Math.max(0, Math.round(rawScore * 100) / 100);
+  const completedQuiz = totalQuestions > 0 && attempts.length >= totalQuestions;
+  const status: LessonProgress["status"] = completedQuiz ? "completed" : "in_progress";
+
+  return {
+    id: existing?.id || generateId("prg"),
+    studentId,
+    lessonId,
+    watchedSeconds: existing?.watchedSeconds || 0,
+    viewedSlides: existing?.viewedSlides || [],
+    completedContent: existing?.completedContent || completedQuiz,
+    completedQuiz,
+    attendanceScore,
+    maxScore: Math.round(maxScore * 100) / 100,
+    correctCount,
+    wrongCount,
+    missedCount,
+    totalPenalty: Math.round(totalPenalty * 100) / 100,
+    status,
+    updatedAt: new Date().toISOString(),
+  };
+}

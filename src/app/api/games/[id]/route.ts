@@ -1,0 +1,95 @@
+import { NextResponse } from "next/server";
+import { db, generateId } from "@/lib/db";
+import { getSessionFromCookies } from "@/lib/security";
+
+export async function PATCH(
+  request: Request,
+  context: { params: Promise<{ id: string }> }
+) {
+  try {
+    const session = await getSessionFromCookies();
+    if (!session || session.role !== "lecturer") {
+      return NextResponse.json({ error: "Chỉ giảng viên được phép điều khiển trò chơi." }, { status: 403 });
+    }
+    const { id } = await context.params;
+    const game = await db.getGameById(id);
+    if (!game) {
+      return NextResponse.json({ error: "Không tìm thấy trò chơi." }, { status: 404 });
+    }
+
+    const body = await request.json();
+
+    // Award attendance bonus directly to a student picked in Offline Lucky Wheel
+    if (body.action === "award_student" && body.studentId) {
+      const student = await db.findUserById(String(body.studentId));
+      if (!student || student.role !== "student") {
+        return NextResponse.json({ error: "Không tìm thấy sinh viên." }, { status: 404 });
+      }
+      const awardedPoints = Math.max(0, Number(body.bonusPoints ?? game.bonusPoints));
+      const isCorrect = Boolean(body.isCorrect);
+
+      const pickedSet = Array.from(new Set([...game.pickedStudentIds, student.id]));
+      await db.updateGame({
+        ...game,
+        pickedStudentIds: pickedSet,
+        updatedAt: new Date().toISOString(),
+      });
+
+      const sub = await db.upsertGameSubmission({
+        id: generateId("gsub"),
+        gameId: game.id,
+        studentId: student.id,
+        studentCode: student.studentCode,
+        studentName: student.fullName,
+        className: student.className,
+        score: isCorrect ? 100 : 20,
+        correctCount: isCorrect ? 1 : 0,
+        totalQuestions: 1,
+        bonusPointsAwarded: isCorrect ? awardedPoints : 0,
+        source: "lecturer_award",
+        submittedAt: new Date().toISOString(),
+      });
+
+      return NextResponse.json({
+        ok: true,
+        message: isCorrect
+          ? `Đã cộng +${awardedPoints} điểm thưởng chuyên cần cho ${student.fullName} (${student.studentCode})!`
+          : `Đã ghi nhận lượt gọi tên của ${student.fullName} (chưa cộng điểm thưởng).`,
+        submission: sub,
+      });
+    }
+
+    if (body.action === "reset_wheel") {
+      const updated = await db.updateGame({
+        ...game,
+        pickedStudentIds: [],
+        updatedAt: new Date().toISOString(),
+      });
+      return NextResponse.json({ ok: true, game: updated });
+    }
+
+    const updated = await db.updateGame({
+      ...game,
+      status: body.status === "finished" ? "finished" : body.status === "active" ? "active" : game.status,
+      bonusPoints: body.bonusPoints !== undefined ? Number(body.bonusPoints) : game.bonusPoints,
+      updatedAt: new Date().toISOString(),
+    });
+    return NextResponse.json({ ok: true, game: updated });
+  } catch (err) {
+    console.error("[PATCH /api/games/[id]]", err);
+    return NextResponse.json({ error: "Không thể cập nhật trò chơi." }, { status: 500 });
+  }
+}
+
+export async function DELETE(
+  _request: Request,
+  context: { params: Promise<{ id: string }> }
+) {
+  const session = await getSessionFromCookies();
+  if (!session || session.role !== "lecturer") {
+    return NextResponse.json({ error: "Không có quyền xóa." }, { status: 403 });
+  }
+  const { id } = await context.params;
+  await db.deleteGame(id);
+  return NextResponse.json({ ok: true });
+}

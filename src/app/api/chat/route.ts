@@ -1,0 +1,152 @@
+import { NextResponse } from "next/server";
+import { db, generateId } from "@/lib/db";
+import { getSessionFromCookies } from "@/lib/security";
+
+export async function GET(request: Request) {
+  try {
+    const session = await getSessionFromCookies();
+    if (!session) {
+      return NextResponse.json({ error: "Chưa đăng nhập." }, { status: 401 });
+    }
+    const user = await db.findUserById(session.userId);
+    if (!user || user.mustChangePassword) {
+      return NextResponse.json({ error: "Cần hoàn tất đổi mật khẩu trước." }, { status: 403 });
+    }
+
+    // Touch heartbeat automatically on poll so online list stays accurate
+    await db.touchUserPresence(user.id);
+
+    const url = new URL(request.url);
+    let room = (url.searchParams.get("room") || "all").trim();
+
+    // Enforce room access rules for direct messages (dm:<studentId>)
+    if (room.startsWith("dm:")) {
+      const targetStudentId = room.slice(3);
+      if (user.role === "student" && targetStudentId !== user.id) {
+        room = `dm:${user.id}`;
+      }
+    } else if (user.role === "student" && room !== "all" && room !== user.className) {
+      room = user.className || "all";
+    }
+
+    const [messages, allOnline, allStudents] = await Promise.all([
+      db.listChatMessages(room, 80),
+      db.listOnlineMembers(75),
+      user.role === "lecturer" ? db.listStudents() : Promise.resolve([]),
+    ]);
+
+    const classes =
+      user.role === "lecturer"
+        ? Array.from(new Set(allStudents.map((s) => s.className).filter(Boolean))).sort()
+        : user.className
+          ? [user.className]
+          : [];
+
+    // Online members: lecturer sees all online students; students see lecturer + classmates online
+    const onlineMembers =
+      user.role === "lecturer"
+        ? allOnline
+        : allOnline.filter(
+            (m) => m.role === "lecturer" || m.className === user.className || m.id === user.id
+          );
+
+    return NextResponse.json({
+      room,
+      messages,
+      onlineMembers,
+      classes,
+      onlineCount: onlineMembers.length,
+    });
+  } catch (err) {
+    console.error("[GET /api/chat]", err);
+    return NextResponse.json({ error: "Không thể tải phòng trò chuyện." }, { status: 500 });
+  }
+}
+
+export async function POST(request: Request) {
+  try {
+    const session = await getSessionFromCookies();
+    if (!session) {
+      return NextResponse.json({ error: "Chưa đăng nhập." }, { status: 401 });
+    }
+    const user = await db.findUserById(session.userId);
+    if (!user || user.mustChangePassword) {
+      return NextResponse.json({ error: "Cần hoàn tất đổi mật khẩu trước." }, { status: 403 });
+    }
+
+    await db.touchUserPresence(user.id);
+
+    const body = await request.json();
+    // Heartbeat-only ping
+    if (body.heartbeatOnly) {
+      const online = await db.listOnlineMembers(75);
+      const visibleCount =
+        user.role === "lecturer"
+          ? online.length
+          : online.filter(
+              (m) => m.role === "lecturer" || m.className === user.className || m.id === user.id
+            ).length;
+      return NextResponse.json({ ok: true, onlineCount: visibleCount });
+    }
+
+    const content = String(body.content || "").trim().slice(0, 1000);
+    if (!content) {
+      return NextResponse.json({ error: "Vui lòng nhập nội dung tin nhắn." }, { status: 400 });
+    }
+
+    let room = String(body.room || "all").trim();
+    if (room.startsWith("dm:")) {
+      const targetStudentId = room.slice(3);
+      if (user.role === "student" && targetStudentId !== user.id) {
+        return NextResponse.json({ error: "Không có quyền nhắn vào hội thoại khác." }, { status: 403 });
+      }
+    } else if (user.role === "student" && room !== "all" && room !== user.className) {
+      room = user.className || "all";
+    }
+
+    const created = await db.createChatMessage({
+      id: generateId("msg"),
+      room,
+      senderId: user.id,
+      senderName: user.fullName,
+      senderCode: user.studentCode,
+      senderClass: user.role === "lecturer" ? "Giảng viên" : user.className,
+      senderRole: user.role,
+      content,
+      pinned: false,
+      createdAt: new Date().toISOString(),
+    });
+
+    return NextResponse.json({ ok: true, message: created }, { status: 201 });
+  } catch (err) {
+    console.error("[POST /api/chat]", err);
+    return NextResponse.json({ error: "Không thể gửi tin nhắn." }, { status: 500 });
+  }
+}
+
+export async function PATCH(request: Request) {
+  const session = await getSessionFromCookies();
+  if (!session || session.role !== "lecturer") {
+    return NextResponse.json({ error: "Chỉ giảng viên được ghim tin nhắn." }, { status: 403 });
+  }
+  const body = await request.json();
+  if (!body.messageId) {
+    return NextResponse.json({ error: "Thiếu mã tin nhắn." }, { status: 400 });
+  }
+  await db.togglePinChatMessage(String(body.messageId));
+  return NextResponse.json({ ok: true });
+}
+
+export async function DELETE(request: Request) {
+  const session = await getSessionFromCookies();
+  if (!session || session.role !== "lecturer") {
+    return NextResponse.json({ error: "Chỉ giảng viên được xóa tin nhắn." }, { status: 403 });
+  }
+  const url = new URL(request.url);
+  const id = url.searchParams.get("id");
+  if (!id) {
+    return NextResponse.json({ error: "Thiếu mã tin nhắn." }, { status: 400 });
+  }
+  await db.deleteChatMessage(id);
+  return NextResponse.json({ ok: true });
+}

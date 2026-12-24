@@ -1,0 +1,87 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html {
+    scroll-behavior: smooth;
+  }
+
+  body {
+    background-image:
+      radial-gradient(circle at 0% 0%, rgba(0, 67, 137, 0.06) 0%, transparent 45%),
+      radial-gradient(circle at 100% 0%, rgba(200, 16, 46, 0.05) 0%, transparent 40%);
+  }
+}
+
+@layer components {
+  .btn-primary {
+    @apply inline-flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#004389] to-[#0B5ED7] px-4 py-2.5 text-sm font-semibold text-white shadow-sm shadow-[#004389]/25 transition-all duration-150 hover:from-[#003670] hover:to-[#084db5] hover:shadow-md active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-50;
+  }
+
+  .btn-crimson {
+    @apply inline-flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#C8102E] to-[#E5243F] px-4 py-2.5 text-sm font-semibold text-white shadow-sm shadow-[#C8102E]/25 transition-all duration-150 hover:from-[#A60C25] hover:to-[#C8102E] hover:shadow-md active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-50;
+  }
+
+  .btn-outline {
+    @apply inline-flex items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 shadow-sm transition-all duration-150 hover:border-[#004389]/40 hover:bg-blue-50/60 hover:text-[#004389] active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-50;
+  }
+
+  .card-surface {
+    @apply rounded-2xl border border-slate-200/90 bg-white shadow-sm shadow-slate-200/60;
+  }
+
+  .input-field {
+    @apply w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 transition focus:border-[#004389] focus:outline-none focus:ring-2 focus:ring-[#004389]/15;
+  }
+}
+
+@keyframes dropdownReveal {
+  from {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.animate-dropdown {
+  animation: dropdownReveal 150ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes logoHaloSpin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.logo-halo-ring {
+  background: conic-gradient(
+    from 0deg,
+    #004389 0deg,
+    #38bdf8 70deg,
+    #ffffff 120deg,
+    #e5243f 180deg,
+    #fbbf24 235deg,
+    #ffffff 290deg,
+    #004389 360deg
+  );
+  animation: logoHaloSpin 5.5s linear infinite;
+}
+
+.logo-halo-glow {
+  background: conic-gradient(
+    from 180deg,
+    rgba(56, 189, 248, 0.7),
+    rgba(255, 255, 255, 0.85),
+    rgba(229, 36, 63, 0.65),
+    rgba(0, 67, 137, 0.7),
+    rgba(56, 189, 248, 0.7)
+  );
+  animation: logoHaloSpin 7s linear infinite reverse;
+}
