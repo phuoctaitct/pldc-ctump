@@ -15,7 +15,7 @@ export function createInitialSeedData(): DatabaseSchema {
   const lecturerUser: User = {
     id: "usr_lecturer_01",
     email: "nptai@ctump.edu.vn",
-    fullName: "ThS. Nguyễn Phước Tài",
+    fullName: "TS. Nguyễn Phước Tài",
     studentCode: "GV-CTUMP",
     className: "Giảng viên Pháp luật Đại cương",
     role: "lecturer",
@@ -736,7 +736,7 @@ export function createInitialSeedData(): DatabaseSchema {
         id: "chat_welcome_01",
         room: "all",
         senderId: "usr_lecturer_01",
-        senderName: "ThS. Nguyễn Phước Tài",
+        senderName: "TS. Nguyễn Phước Tài",
         senderCode: "GV-CTUMP",
         senderClass: "Giảng viên",
         senderRole: "lecturer",

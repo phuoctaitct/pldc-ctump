@@ -79,34 +79,86 @@ function matrixToQuestions(matrix: string[][]): ParsedExamQuestion[] {
   let ansIdx = 5;
   let startRow = 0;
 
-  // Detect header row in first 2 lines
+  // Detect header row in first 2 lines (require >= 2 recognized header columns)
   for (let r = 0; r < Math.min(2, nonEmpty.length); r++) {
     const row = nonEmpty[r];
-    let matched = false;
+    let matchCount = 0;
+    let candPrompt = promptIdx;
+    let candA = aIdx;
+    let candB = bIdx;
+    let candC = cIdx;
+    let candD = dIdx;
+    let candAns = ansIdx;
+
     row.forEach((cell, idx) => {
       const n = normalizeText(String(cell || ""));
+      const ns = n.replace(/[\s_\-]+/g, "");
       if (!n) return;
-      if (n.includes("cau hoi") || n.includes("noi dung") || n.includes("question") || n === "prompt") {
-        promptIdx = idx;
-        matched = true;
-      } else if (n === "a" || n.includes("dap an a") || n.includes("lua chon a") || n === "option a") {
-        aIdx = idx;
-        matched = true;
-      } else if (n === "b" || n.includes("dap an b") || n.includes("lua chon b") || n === "option b") {
-        bIdx = idx;
-        matched = true;
-      } else if (n === "c" || n.includes("dap an c") || n.includes("lua chon c") || n === "option c") {
-        cIdx = idx;
-        matched = true;
-      } else if (n === "d" || n.includes("dap an d") || n.includes("lua chon d") || n === "option d") {
-        dIdx = idx;
-        matched = true;
-      } else if (n.includes("dap an dung") || n === "dap an" || n.includes("answer") || n === "correct") {
-        ansIdx = idx;
-        matched = true;
+      if (
+        n.includes("cau hoi") ||
+        ns === "cauhoi" ||
+        n.includes("noi dung") ||
+        ns === "noidung" ||
+        n.includes("question") ||
+        ns === "prompt"
+      ) {
+        candPrompt = idx;
+        matchCount++;
+      } else if (
+        ns === "a" ||
+        ns === "dapana" ||
+        ns === "luachona" ||
+        ns === "phuongana" ||
+        ns === "optiona"
+      ) {
+        candA = idx;
+        matchCount++;
+      } else if (
+        ns === "b" ||
+        ns === "dapanb" ||
+        ns === "luachonb" ||
+        ns === "phuonganb" ||
+        ns === "optionb"
+      ) {
+        candB = idx;
+        matchCount++;
+      } else if (
+        ns === "c" ||
+        ns === "dapanc" ||
+        ns === "luachonc" ||
+        ns === "phuonganc" ||
+        ns === "optionc"
+      ) {
+        candC = idx;
+        matchCount++;
+      } else if (
+        ns === "d" ||
+        ns === "dapand" ||
+        ns === "luachond" ||
+        ns === "phuongand" ||
+        ns === "optiond"
+      ) {
+        candD = idx;
+        matchCount++;
+      } else if (
+        ns === "dapandung" ||
+        ns === "dapan" ||
+        n.includes("dap an dung") ||
+        n.includes("answer") ||
+        ns === "correct"
+      ) {
+        candAns = idx;
+        matchCount++;
       }
     });
-    if (matched) {
+
+    if (matchCount >= 2) {
+      promptIdx = candPrompt;
+      aIdx = candA;
+      bIdx = candB;
+      cIdx = candC;
+      dIdx = candD;
+      ansIdx = candAns;
       startRow = r + 1;
       break;
     }

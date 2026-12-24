@@ -59,6 +59,51 @@ export async function PATCH(
       });
     }
 
+    // Batch award multiple picked students (1..10 per round)
+    if (body.action === "award_batch" && Array.isArray(body.studentIds)) {
+      const ids: string[] = body.studentIds.map(String);
+      const awardedPoints = Math.max(0, Number(body.bonusPoints ?? game.bonusPoints));
+      const isCorrect = Boolean(body.isCorrect);
+
+      const newPickedIds = new Set(game.pickedStudentIds);
+      let count = 0;
+
+      for (const sid of ids) {
+        const student = await db.findUserById(sid);
+        if (!student || student.role !== "student") continue;
+        newPickedIds.add(student.id);
+        await db.upsertGameSubmission({
+          id: generateId("gsub"),
+          gameId: game.id,
+          studentId: student.id,
+          studentCode: student.studentCode,
+          studentName: student.fullName,
+          className: student.className,
+          score: isCorrect ? 100 : 20,
+          correctCount: isCorrect ? 1 : 0,
+          totalQuestions: 1,
+          bonusPointsAwarded: isCorrect ? awardedPoints : 0,
+          source: "lecturer_award",
+          submittedAt: new Date().toISOString(),
+        });
+        count += 1;
+      }
+
+      await db.updateGame({
+        ...game,
+        pickedStudentIds: Array.from(newPickedIds),
+        updatedAt: new Date().toISOString(),
+      });
+
+      return NextResponse.json({
+        ok: true,
+        count,
+        message: isCorrect
+          ? `Đã cộng +${awardedPoints} điểm thưởng chuyên cần cho ${count} sinh viên!`
+          : `Đã ghi nhận lượt gọi tên của ${count} sinh viên.`,
+      });
+    }
+
     if (body.action === "reset_wheel") {
       const updated = await db.updateGame({
         ...game,

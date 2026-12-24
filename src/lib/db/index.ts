@@ -227,6 +227,13 @@ async function ensurePgSchema() {
       );
     }
   }
+  // Ensure lecturer title is always updated to TS. Nguyễn Phước Tài in existing Postgres DBs
+  await pool.query(
+    "UPDATE users SET full_name = 'TS. Nguyễn Phước Tài' WHERE id = 'usr_lecturer_01' AND full_name = 'ThS. Nguyễn Phước Tài'"
+  );
+  await pool.query(
+    "UPDATE chat_messages SET sender_name = 'TS. Nguyễn Phước Tài' WHERE sender_id = 'usr_lecturer_01' AND sender_name = 'ThS. Nguyễn Phước Tài'"
+  );
   pgInitialized = true;
 }
 

@@ -1278,6 +1278,7 @@ export function LecturerPortal({
           <ClassroomGameLecturer
             students={students}
             classes={classes}
+            onOpenStudentUpload={() => setActiveView("students_import")}
             onScoresChanged={() => {
               void loadStudents();
               void loadAttendance();
