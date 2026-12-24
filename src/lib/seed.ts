@@ -1,10 +1,16 @@
 import { DEFAULT_STUDENT_PASSWORD, hashPassword, STUDENT_EMAIL_SUFFIX } from "./security";
 import { OFFICIAL_CTUMP_ROSTER } from "./official-roster";
+import seedHashes from "./seed-hashes.json";
 import type { DatabaseSchema, User } from "./types";
+
+const precomputedHashes = seedHashes as {
+  lecturer: string;
+  students: Record<string, string>;
+};
 
 export function createInitialSeedData(): DatabaseSchema {
   const now = new Date().toISOString();
-  const lecturerHash = hashPassword("Ctump@2026");
+  const lecturerHash = precomputedHashes.lecturer || hashPassword("Ctump@2026");
 
   const lecturerUser: User = {
     id: "usr_lecturer_01",
@@ -20,7 +26,7 @@ export function createInitialSeedData(): DatabaseSchema {
     lastSeenAt: null,
   };
 
-  // Mã hóa mật khẩu mặc định 123456 bằng hàm băm scrypt có muối ngẫu nhiên riêng cho từng sinh viên
+  // Mỗi sinh viên có mã băm scrypt kèm muối ngẫu nhiên riêng biệt (tạo sẵn để khởi động <2ms trên Vercel)
   const studentUsers: User[] = OFFICIAL_CTUMP_ROSTER.map((st) => ({
     id: `usr_sv_${st.studentCode}`,
     email: `${st.studentCode.toLowerCase()}${STUDENT_EMAIL_SUFFIX}`,
@@ -30,7 +36,8 @@ export function createInitialSeedData(): DatabaseSchema {
     gender: st.gender,
     dob: st.dob,
     role: "student",
-    passwordHash: hashPassword(DEFAULT_STUDENT_PASSWORD),
+    passwordHash:
+      precomputedHashes.students[st.studentCode] || hashPassword(DEFAULT_STUDENT_PASSWORD),
     mustChangePassword: true,
     createdAt: now,
     lastLoginAt: null,

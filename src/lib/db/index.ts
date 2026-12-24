@@ -247,20 +247,28 @@ function ensureLocalDb(): DatabaseSchema {
   try {
     const raw = fs.readFileSync(DB_FILE_PATH, "utf8");
     const parsed = JSON.parse(raw) as Partial<DatabaseSchema>;
-    const seed = createInitialSeedData();
     return {
-      users: parsed.users || seed.users,
-      lessons: parsed.lessons || seed.lessons,
-      questions: parsed.questions || seed.questions,
+      users: parsed.users || [],
+      lessons: parsed.lessons || [],
+      questions: parsed.questions || [],
       attempts: parsed.attempts || [],
       progress: parsed.progress || [],
-      qna: parsed.qna || seed.qna,
-      games: parsed.games || seed.games,
+      qna: parsed.qna || [],
+      games: parsed.games || [],
       gameSubmissions: parsed.gameSubmissions || [],
-      exams: parsed.exams || seed.exams,
+      exams: parsed.exams || [],
       examSubmissions: parsed.examSubmissions || [],
-      chatMessages: parsed.chatMessages || seed.chatMessages,
-      settings: parsed.settings || seed.settings,
+      chatMessages: parsed.chatMessages || [],
+      settings: parsed.settings || {
+        googleSheetWebhookUrl: process.env.GOOGLE_SHEET_WEBHOOK_URL || "",
+        googleSheetAutoSync: false,
+        lastSheetSyncAt: null,
+        courseName: "Pháp luật Đại cương",
+        academicYear: "2026 - 2027",
+        semester: "Học kỳ 1",
+        defaultPenaltyPoints: 2,
+        defaultQuestionTimeSeconds: 8,
+      },
     };
   } catch {
     const seed = createInitialSeedData();
