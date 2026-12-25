@@ -154,6 +154,8 @@ CREATE TABLE IF NOT EXISTS exams (
   description TEXT NOT NULL DEFAULT '',
   duration_minutes INTEGER NOT NULL DEFAULT 30,
   max_score NUMERIC(6,2) NOT NULL DEFAULT 10,
+  max_attempts INTEGER NOT NULL DEFAULT 1,
+  scoring_policy TEXT NOT NULL DEFAULT 'highest',
   shuffle_questions BOOLEAN NOT NULL DEFAULT TRUE,
   shuffle_options BOOLEAN NOT NULL DEFAULT TRUE,
   away_warning_seconds INTEGER NOT NULL DEFAULT 60,
@@ -190,6 +192,8 @@ CREATE TABLE IF NOT EXISTS exam_submissions (
   warning_60s_triggered BOOLEAN NOT NULL DEFAULT FALSE,
   warning_count INTEGER NOT NULL DEFAULT 0,
   violations JSONB NOT NULL DEFAULT '[]'::jsonb,
+  attempt_number INTEGER NOT NULL DEFAULT 1,
+  attempt_history JSONB NOT NULL DEFAULT '[]'::jsonb,
   last_synced_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   UNIQUE (exam_id, student_id)
 );

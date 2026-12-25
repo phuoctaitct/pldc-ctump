@@ -188,12 +188,30 @@ export interface ExamQuestion {
   points: number;
 }
 
+export type ExamScoringPolicy = "highest" | "latest" | "average";
+
+export interface ExamAttemptRecord {
+  attemptNumber: number;
+  startedAt: string;
+  submittedAt: string;
+  status: "submitted" | "force_submitted";
+  score: number;
+  correctCount: number;
+  totalQuestions: number;
+  leaveCount: number;
+  totalAwaySeconds: number;
+  warning60sTriggered: boolean;
+  warningCount: number;
+}
+
 export interface Exam {
   id: string;
   title: string;
   description: string;
   durationMinutes: number;
   maxScore: number;
+  maxAttempts?: number; // Số lần làm bài tối đa giảng viên cho phép (mặc định 1, tối đa 10)
+  scoringPolicy?: ExamScoringPolicy; // Cách tính điểm chính thức khi làm nhiều lần: cao nhất / lần cuối / trung bình
   shuffleQuestions: boolean;
   shuffleOptions: boolean;
   awayWarningSeconds: number; // Mặc định 60 giây (1 phút) rời màn hình -> cảnh báo đỏ!
@@ -237,6 +255,8 @@ export interface ExamSubmission {
   warning60sTriggered: boolean;
   warningCount: number;
   violations: ExamViolationEvent[];
+  attemptNumber?: number; // Lượt làm bài hiện tại (1, 2, 3...)
+  attemptHistory?: ExamAttemptRecord[]; // Lịch sử đầy đủ từng lượt thi đã nộp
   lastSyncedAt: string;
 }
 

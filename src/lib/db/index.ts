@@ -264,6 +264,18 @@ async function ensurePgSchema() {
   await pool.query(
     "ALTER TABLE exams ADD COLUMN IF NOT EXISTS target_class TEXT NOT NULL DEFAULT 'all'"
   );
+  await pool.query(
+    "ALTER TABLE exams ADD COLUMN IF NOT EXISTS max_attempts INTEGER NOT NULL DEFAULT 1"
+  );
+  await pool.query(
+    "ALTER TABLE exams ADD COLUMN IF NOT EXISTS scoring_policy TEXT NOT NULL DEFAULT 'highest'"
+  );
+  await pool.query(
+    "ALTER TABLE exam_submissions ADD COLUMN IF NOT EXISTS attempt_number INTEGER NOT NULL DEFAULT 1"
+  );
+  await pool.query(
+    "ALTER TABLE exam_submissions ADD COLUMN IF NOT EXISTS attempt_history JSONB NOT NULL DEFAULT '[]'::jsonb"
+  );
   // Auto-backfill existing student classes into classrooms table without touching any existing rows
   const existingClasses = await pool.query(
     "SELECT DISTINCT class_name FROM users WHERE role = 'student' AND TRIM(class_name) <> ''"
@@ -724,6 +736,10 @@ function mapPgExam(r: Record<string, unknown>): Exam {
     description: decryptField(String(r.description || "")),
     durationMinutes: Number(r.duration_minutes || 30),
     maxScore: Number(r.max_score || 10),
+    maxAttempts: Math.max(1, Math.min(10, Number(r.max_attempts || 1))),
+    scoringPolicy: (["highest", "latest", "average"].includes(String(r.scoring_policy || ""))
+      ? String(r.scoring_policy)
+      : "highest") as Exam["scoringPolicy"],
     shuffleQuestions: Boolean(r.shuffle_questions),
     shuffleOptions: Boolean(r.shuffle_options),
     awayWarningSeconds: Number(r.away_warning_seconds || 60),
@@ -762,6 +778,8 @@ function mapPgExamSub(r: Record<string, unknown>): ExamSubmission {
     warning60sTriggered: Boolean(r.warning_60s_triggered),
     warningCount: Number(r.warning_count || 0),
     violations: Array.isArray(r.violations) ? r.violations : [],
+    attemptNumber: Math.max(1, Number(r.attempt_number || 1)),
+    attemptHistory: Array.isArray(r.attempt_history) ? r.attempt_history : [],
     lastSyncedAt: new Date(String(r.last_synced_at)).toISOString(),
   };
 }
@@ -2235,14 +2253,16 @@ export const db = {
     if (USE_POSTGRES) {
       await ensurePgSchema();
       await getPgPool().query(
-        `INSERT INTO exams (id, title, description, duration_minutes, max_score, shuffle_questions, shuffle_options, away_warning_seconds, max_away_warnings, auto_submit_on_max_warnings, status, target_class, access_code, questions, created_by, created_at, updated_at)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)`,
+        `INSERT INTO exams (id, title, description, duration_minutes, max_score, max_attempts, scoring_policy, shuffle_questions, shuffle_options, away_warning_seconds, max_away_warnings, auto_submit_on_max_warnings, status, target_class, access_code, questions, created_by, created_at, updated_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)`,
         [
           exam.id,
           exam.title,
           encryptField(exam.description),
           exam.durationMinutes,
           exam.maxScore,
+          Math.max(1, Math.min(10, Number(exam.maxAttempts || 1))),
+          exam.scoringPolicy || "highest",
           exam.shuffleQuestions,
           exam.shuffleOptions,
           exam.awayWarningSeconds,
@@ -2269,12 +2289,14 @@ export const db = {
     if (USE_POSTGRES) {
       await ensurePgSchema();
       await getPgPool().query(
-        `UPDATE exams SET title=$1, description=$2, duration_minutes=$3, max_score=$4, shuffle_questions=$5, shuffle_options=$6, away_warning_seconds=$7, max_away_warnings=$8, auto_submit_on_max_warnings=$9, status=$10, target_class=$11, access_code=$12, questions=$13, updated_at=$14 WHERE id=$15`,
+        `UPDATE exams SET title=$1, description=$2, duration_minutes=$3, max_score=$4, max_attempts=$5, scoring_policy=$6, shuffle_questions=$7, shuffle_options=$8, away_warning_seconds=$9, max_away_warnings=$10, auto_submit_on_max_warnings=$11, status=$12, target_class=$13, access_code=$14, questions=$15, updated_at=$16 WHERE id=$17`,
         [
           exam.title,
           encryptField(exam.description),
           exam.durationMinutes,
           exam.maxScore,
+          Math.max(1, Math.min(10, Number(exam.maxAttempts || 1))),
+          exam.scoringPolicy || "highest",
           exam.shuffleQuestions,
           exam.shuffleOptions,
           exam.awayWarningSeconds,
@@ -2373,10 +2395,12 @@ export const db = {
     if (USE_POSTGRES) {
       await ensurePgSchema();
       await getPgPool().query(
-        `INSERT INTO exam_submissions (id, exam_id, student_id, student_code, student_name, student_email, class_name, started_at, deadline_at, submitted_at, status, answers, score, correct_count, total_questions, leave_count, total_away_seconds, max_single_away_seconds, warning_60s_triggered, warning_count, violations, last_synced_at)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22)
+        `INSERT INTO exam_submissions (id, exam_id, student_id, student_code, student_name, student_email, class_name, started_at, deadline_at, submitted_at, status, answers, score, correct_count, total_questions, leave_count, total_away_seconds, max_single_away_seconds, warning_60s_triggered, warning_count, violations, attempt_number, attempt_history, last_synced_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24)
          ON CONFLICT (exam_id, student_id)
-         DO UPDATE SET submitted_at=EXCLUDED.submitted_at,
+         DO UPDATE SET started_at=EXCLUDED.started_at,
+                       deadline_at=EXCLUDED.deadline_at,
+                       submitted_at=EXCLUDED.submitted_at,
                        status=EXCLUDED.status,
                        answers=EXCLUDED.answers,
                        score=EXCLUDED.score,
@@ -2387,6 +2411,8 @@ export const db = {
                        warning_60s_triggered=EXCLUDED.warning_60s_triggered,
                        warning_count=EXCLUDED.warning_count,
                        violations=EXCLUDED.violations,
+                       attempt_number=EXCLUDED.attempt_number,
+                       attempt_history=EXCLUDED.attempt_history,
                        last_synced_at=EXCLUDED.last_synced_at`,
         [
           sub.id,
@@ -2410,6 +2436,8 @@ export const db = {
           sub.warning60sTriggered,
           sub.warningCount,
           JSON.stringify(sub.violations),
+          Math.max(1, Number(sub.attemptNumber || 1)),
+          JSON.stringify(sub.attemptHistory || []),
           sub.lastSyncedAt,
         ]
       );

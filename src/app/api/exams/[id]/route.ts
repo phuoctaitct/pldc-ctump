@@ -68,6 +68,17 @@ export async function PATCH(
   const updated = await db.updateExam({
     ...exam,
     status: ["draft", "open", "closed"].includes(body.status) ? body.status : exam.status,
+    maxAttempts:
+      body.maxAttempts !== undefined
+        ? Math.max(1, Math.min(10, Math.floor(Number(body.maxAttempts))))
+        : exam.maxAttempts ?? 1,
+    scoringPolicy: ["highest", "latest", "average"].includes(String(body.scoringPolicy || ""))
+      ? body.scoringPolicy
+      : exam.scoringPolicy ?? "highest",
+    targetClass:
+      body.targetClass !== undefined
+        ? String(body.targetClass || "all").trim() || "all"
+        : exam.targetClass || "all",
     awayWarningSeconds:
       body.awayWarningSeconds !== undefined
         ? Math.max(10, Math.min(300, Number(body.awayWarningSeconds)))

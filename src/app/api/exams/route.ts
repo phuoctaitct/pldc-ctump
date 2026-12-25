@@ -50,6 +50,8 @@ export async function GET() {
         description: ex.description,
         durationMinutes: ex.durationMinutes,
         maxScore: ex.maxScore,
+        maxAttempts: ex.maxAttempts ?? 1,
+        scoringPolicy: ex.scoringPolicy ?? "highest",
         awayWarningSeconds: ex.awayWarningSeconds,
         maxAwayWarnings: ex.maxAwayWarnings,
         autoSubmitOnMaxWarnings: ex.autoSubmitOnMaxWarnings,
@@ -79,6 +81,10 @@ export async function POST(request: Request) {
     const description = String(body.description || "").trim();
     const durationMinutes = Math.max(5, Math.min(180, Number(body.durationMinutes || 30)));
     const maxScore = Math.max(1, Math.min(100, Number(body.maxScore || 10)));
+    const maxAttempts = Math.max(1, Math.min(10, Math.floor(Number(body.maxAttempts || 1))));
+    const scoringPolicy = ["highest", "latest", "average"].includes(String(body.scoringPolicy || ""))
+      ? (String(body.scoringPolicy) as Exam["scoringPolicy"])
+      : "highest";
     const awayWarningSeconds = Math.max(10, Math.min(300, Number(body.awayWarningSeconds || 60)));
     const maxAwayWarnings = Math.max(1, Math.min(10, Number(body.maxAwayWarnings || 3)));
     const accessCode = String(body.accessCode || "").trim().toUpperCase();
@@ -116,6 +122,8 @@ export async function POST(request: Request) {
       description,
       durationMinutes,
       maxScore,
+      maxAttempts,
+      scoringPolicy,
       shuffleQuestions: body.shuffleQuestions !== false,
       shuffleOptions: body.shuffleOptions !== false,
       awayWarningSeconds,

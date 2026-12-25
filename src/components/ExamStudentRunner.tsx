@@ -12,11 +12,18 @@ import {
   KeyRound,
   Lock,
   Maximize2,
+  RotateCcw,
   Send,
   ShieldAlert,
   ShieldCheck,
 } from "lucide-react";
-import type { ExamSubmission, ExamViolationEvent } from "@/lib/types";
+import type { ExamScoringPolicy, ExamSubmission, ExamViolationEvent } from "@/lib/types";
+
+function scoringPolicyText(policy?: ExamScoringPolicy): string {
+  if (policy === "latest") return "Lấy điểm lần cuối";
+  if (policy === "average") return "Tính điểm trung bình các lần";
+  return "Lấy điểm cao nhất";
+}
 
 interface ExamListItem {
   id: string;
@@ -24,6 +31,8 @@ interface ExamListItem {
   description: string;
   durationMinutes: number;
   maxScore: number;
+  maxAttempts?: number;
+  scoringPolicy?: ExamScoringPolicy;
   awayWarningSeconds: number;
   maxAwayWarnings: number;
   autoSubmitOnMaxWarnings: boolean;
@@ -48,6 +57,8 @@ interface ActiveExamSession {
     description: string;
     durationMinutes: number;
     maxScore: number;
+    maxAttempts?: number;
+    scoringPolicy?: ExamScoringPolicy;
     awayWarningSeconds: number;
     maxAwayWarnings: number;
     autoSubmitOnMaxWarnings: boolean;
@@ -216,7 +227,18 @@ export function ExamStudentRunner() {
     [loadExams]
   );
 
-  const handleStartExam = async (examItem: ExamListItem) => {
+  const handleStartExam = async (examItem: ExamListItem, isRetake = false) => {
+    const maxAtt = examItem.maxAttempts ?? 1;
+    const usedAtt = examItem.mySubmission?.attemptNumber || examItem.mySubmission?.attemptHistory?.length || 0;
+    if (isRetake) {
+      const ok = window.confirm(
+        `Bạn sắp bắt đầu LƯỢT LÀM LẠI THỨ ${usedAtt + 1} / ${maxAtt} cho bài "${examItem.title}".\n` +
+          `• Quy tắc tính điểm: ${scoringPolicyText(examItem.scoringPolicy)}.\n` +
+          `• Đề thi và đáp án sẽ được trộn mới hoàn toàn.\n\nXác nhận vào phòng thi?`
+      );
+      if (!ok) return;
+    }
+
     setStartError(null);
     setLoadingStart(true);
     try {
@@ -226,7 +248,7 @@ export function ExamStudentRunner() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          action: "start",
+          action: isRetake ? "retake" : "start",
           accessCode: accessCodes[examItem.id] || "",
         }),
       });
@@ -237,14 +259,22 @@ export function ExamStudentRunner() {
         return;
       }
 
-      // Restore any local offline draft merged with server answers
+      if (isRetake) {
+        try {
+          localStorage.removeItem(`ctump_exam_draft_${examItem.id}`);
+        } catch {}
+      }
+
+      // Restore any local offline draft merged with server answers (only when resuming same attempt)
       let mergedAns: Record<string, number> = { ...(data.submission.answers || {}) };
-      try {
-        const savedDraft = localStorage.getItem(`ctump_exam_draft_${examItem.id}`);
-        if (savedDraft) {
-          mergedAns = { ...mergedAns, ...JSON.parse(savedDraft) };
-        }
-      } catch {}
+      if (!isRetake) {
+        try {
+          const savedDraft = localStorage.getItem(`ctump_exam_draft_${examItem.id}`);
+          if (savedDraft) {
+            mergedAns = { ...mergedAns, ...JSON.parse(savedDraft) };
+          }
+        } catch {}
+      }
 
       setAnswers(mergedAns);
       setLeaveCount(data.submission.leaveCount || 0);
@@ -487,17 +517,25 @@ export function ExamStudentRunner() {
     const isFinished = session.submission.status !== "in_progress";
 
     if (isFinished) {
+      const maxAtt = session.exam.maxAttempts ?? 1;
+      const usedAtt = session.submission.attemptNumber || 1;
+      const history = session.submission.attemptHistory || [];
       return (
         <div className="mx-auto max-w-2xl card-surface overflow-hidden">
           <div className="bg-gradient-to-r from-[#002B5C] via-[#004389] to-[#C8102E] p-6 text-center text-white">
             <CheckCircle2 className="mx-auto h-12 w-12 text-emerald-300" />
-            <h3 className="mt-3 text-2xl font-extrabold">Đã nộp bài kiểm tra thành công!</h3>
+            <h3 className="mt-3 text-2xl font-extrabold">
+              Đã nộp bài (Lần {usedAtt}/{maxAtt}) thành công!
+            </h3>
             <p className="mt-1 text-xs text-blue-100">{session.exam.title}</p>
           </div>
           <div className="p-6 text-center">
             <div className="grid grid-cols-3 gap-3">
               <div className="rounded-2xl bg-blue-50 p-4">
-                <p className="text-xs font-bold text-[#004389]">Điểm số</p>
+                <p className="text-xs font-bold text-[#004389]">
+                  Điểm chính thức
+                  {maxAtt > 1 ? ` (${scoringPolicyText(session.exam.scoringPolicy)})` : ""}
+                </p>
                 <p className="mt-1 text-3xl font-extrabold text-[#004389]">
                   {session.submission.score}/{session.exam.maxScore}
                 </p>
@@ -513,16 +551,41 @@ export function ExamStudentRunner() {
                   session.submission.warning60sTriggered ? "bg-red-50" : "bg-slate-50"
                 }`}
               >
-                <p className="text-xs font-bold text-slate-600">Rời màn hình</p>
-                <p
-                  className={`mt-1 text-xl font-extrabold ${
-                    session.submission.warning60sTriggered ? "text-[#C8102E]" : "text-slate-700"
-                  }`}
-                >
-                  {session.submission.leaveCount} lần ({session.submission.totalAwaySeconds}s)
+                <p className="text-xs font-bold text-slate-600">Lượt thi đã dùng</p>
+                <p className="mt-1 text-2xl font-extrabold text-[#004389]">
+                  {usedAtt} / {maxAtt}
                 </p>
               </div>
             </div>
+
+            {history.length > 0 && (
+              <div className="mt-4 rounded-xl border border-slate-200 bg-slate-50 p-3.5 text-left">
+                <p className="text-xs font-extrabold text-[#004389]">
+                  Lịch sử các lượt đã làm:
+                </p>
+                <div className="mt-2 space-y-1.5">
+                  {history.map((h) => (
+                    <div
+                      key={h.attemptNumber}
+                      className="flex items-center justify-between rounded-lg bg-white px-3 py-1.5 text-xs ring-1 ring-slate-200/80"
+                    >
+                      <span className="font-bold text-slate-700">
+                        Lần {h.attemptNumber} ·{" "}
+                        <span className="font-normal text-slate-500">
+                          {new Date(h.submittedAt).toLocaleTimeString("vi-VN", {
+                            hour: "2-digit",
+                            minute: "2-digit",
+                          })}
+                        </span>
+                      </span>
+                      <span className="font-extrabold text-[#004389]">
+                        {h.score}/{session.exam.maxScore} ({h.correctCount}/{h.totalQuestions} đúng)
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
 
             {session.submission.warning60sTriggered && (
               <div className="mt-4 rounded-xl border border-red-300 bg-red-50 p-3.5 text-left text-xs font-semibold text-[#C8102E]">
@@ -534,7 +597,10 @@ export function ExamStudentRunner() {
 
             <button
               type="button"
-              onClick={() => setSession(null)}
+              onClick={() => {
+                setSession(null);
+                void loadExams();
+              }}
               className="btn-primary mt-6"
             >
               Quay lại danh sách bài kiểm tra
@@ -559,7 +625,12 @@ export function ExamStudentRunner() {
               className="h-10 w-10 rounded-full bg-white p-0.5 object-contain"
             />
             <div className="min-w-0">
-              <p className="truncate text-sm font-extrabold sm:text-base">{session.exam.title}</p>
+              <p className="truncate text-sm font-extrabold sm:text-base">
+                {session.exam.title}{" "}
+                <span className="ml-1 rounded bg-white/15 px-2 py-0.5 text-xs font-bold text-amber-300">
+                  Lần {session.submission.attemptNumber || 1}/{session.exam.maxAttempts ?? 1}
+                </span>
+              </p>
               <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[11px] text-blue-100">
                 <span className="inline-flex items-center gap-1">
                   <Lock className="h-3 w-3 text-emerald-300" />
@@ -882,8 +953,22 @@ export function ExamStudentRunner() {
       ) : (
         <div className="grid gap-5 md:grid-cols-2">
           {exams.map((ex) => {
-            const done = ex.mySubmission && ex.mySubmission.status !== "in_progress";
+            const maxAtt = ex.maxAttempts ?? 1;
+            const usedAtt = ex.mySubmission
+              ? Math.max(
+                  ex.mySubmission.attemptNumber || 1,
+                  ex.mySubmission.attemptHistory?.length || 0
+                )
+              : 0;
+            const done = Boolean(ex.mySubmission && ex.mySubmission.status !== "in_progress");
             const inProgress = ex.mySubmission?.status === "in_progress";
+            const lockedForCheating = Boolean(
+              ex.autoSubmitOnMaxWarnings &&
+                ex.mySubmission?.status === "force_submitted" &&
+                (ex.mySubmission?.warningCount || 0) >= ex.maxAwayWarnings
+            );
+            const canRetake = done && usedAtt < maxAtt && !lockedForCheating;
+
             return (
               <div key={ex.id} className="card-surface flex flex-col justify-between p-5">
                 <div>
@@ -897,6 +982,19 @@ export function ExamStudentRunner() {
                     </span>
                   </div>
 
+                  <div className="mt-2 flex flex-wrap items-center gap-2 text-[11px] font-bold">
+                    <span className="rounded-full bg-amber-50 px-2.5 py-0.5 text-amber-800">
+                      <RotateCcw className="mr-1 inline h-3 w-3" />
+                      Được làm tối đa {maxAtt} lần
+                      {maxAtt > 1 ? ` · ${scoringPolicyText(ex.scoringPolicy)}` : ""}
+                    </span>
+                    {usedAtt > 0 && (
+                      <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-slate-600">
+                        Đã dùng: {usedAtt}/{maxAtt} lượt
+                      </span>
+                    )}
+                  </div>
+
                   <h4 className="mt-3 text-lg font-extrabold text-[#004389]">{ex.title}</h4>
                   <p className="mt-1.5 text-xs leading-relaxed text-slate-600">{ex.description}</p>
 
@@ -908,23 +1006,39 @@ export function ExamStudentRunner() {
                   </div>
                 </div>
 
-                <div className="mt-5 border-t border-slate-100 pt-4">
-                  {done && ex.mySubmission ? (
-                    <div className="flex items-center justify-between rounded-xl bg-emerald-50 p-3 text-xs font-bold text-emerald-800">
-                      <span>
-                        ✓ Đã nộp bài · Điểm:{" "}
-                        <strong className="text-base">
-                          {ex.mySubmission.score}/{ex.maxScore}
-                        </strong>{" "}
-                        ({ex.mySubmission.correctCount}/{ex.mySubmission.totalQuestions} câu đúng)
-                      </span>
-                      {ex.mySubmission.warning60sTriggered && (
-                        <span className="rounded-full bg-red-100 px-2 py-0.5 text-[#C8102E]">
-                          Có cảnh báo ≥ 1p
+                <div className="mt-5 space-y-3 border-t border-slate-100 pt-4">
+                  {done && ex.mySubmission && (
+                    <div className="space-y-2 rounded-xl bg-emerald-50 p-3 text-xs font-bold text-emerald-800">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span>
+                          ✓ Đã nộp ({usedAtt}/{maxAtt} lượt) · Điểm chính thức:{" "}
+                          <strong className="text-base">
+                            {ex.mySubmission.score}/{ex.maxScore}
+                          </strong>
                         </span>
-                      )}
+                        {ex.mySubmission.warning60sTriggered && (
+                          <span className="rounded-full bg-red-100 px-2 py-0.5 text-[#C8102E]">
+                            Có cảnh báo ≥ 1p
+                          </span>
+                        )}
+                      </div>
+                      {ex.mySubmission.attemptHistory &&
+                        ex.mySubmission.attemptHistory.length > 0 && (
+                          <div className="flex flex-wrap gap-1.5 text-[11px] font-semibold text-slate-700">
+                            {ex.mySubmission.attemptHistory.map((h) => (
+                              <span
+                                key={h.attemptNumber}
+                                className="rounded-md bg-white px-2 py-0.5 ring-1 ring-emerald-200"
+                              >
+                                Lần {h.attemptNumber}: <strong>{h.score}đ</strong>
+                              </span>
+                            ))}
+                          </div>
+                        )}
                     </div>
-                  ) : (
+                  )}
+
+                  {(!done || canRetake) && (
                     <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center">
                       {ex.requiresAccessCode && !inProgress && (
                         <div className="relative flex-1">
@@ -946,11 +1060,20 @@ export function ExamStudentRunner() {
                       <button
                         type="button"
                         disabled={loadingStart}
-                        onClick={() => handleStartExam(ex)}
+                        onClick={() => handleStartExam(ex, canRetake)}
                         className="btn-crimson shrink-0 py-2.5 text-xs sm:text-sm"
                       >
-                        <Maximize2 className="h-4 w-4" />
-                        {inProgress ? "Tiếp tục làm bài" : "Vào phòng thi toàn màn hình"}
+                        {canRetake ? (
+                          <>
+                            <RotateCcw className="h-4 w-4" />
+                            Làm lại lần {usedAtt + 1}/{maxAtt} (Còn {maxAtt - usedAtt} lượt)
+                          </>
+                        ) : (
+                          <>
+                            <Maximize2 className="h-4 w-4" />
+                            {inProgress ? "Tiếp tục làm bài" : "Vào phòng thi toàn màn hình"}
+                          </>
+                        )}
                       </button>
                     </div>
                   )}
