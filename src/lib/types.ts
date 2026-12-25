@@ -52,6 +52,8 @@ export interface Lesson {
   penaltyPoints: number;
   defaultTimeoutSeconds: number;
   targetClass?: string; // "all" hoặc tên lớp cụ thể (cách ly giữa các lớp)
+  availableFrom?: string | null; // ISO timestamp thời hạn bắt đầu cho phép học
+  availableUntil?: string | null; // ISO timestamp thời hạn kết thúc
   published: boolean;
   createdBy: string;
   createdAt: string;

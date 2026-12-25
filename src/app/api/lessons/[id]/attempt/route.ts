@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { db, generateId, isAllowedForClass } from "@/lib/db";
+import { db, generateId, getLessonScheduleStatus, isAllowedForClass } from "@/lib/db";
 import { pushAttendanceToGoogleSheet } from "@/lib/google-sheet";
 import { getSessionFromCookies } from "@/lib/security";
 import type { Attempt, AttemptStatus } from "@/lib/types";
@@ -28,6 +28,18 @@ export async function POST(
     if (!isAllowedForClass(lesson.targetClass, student.className)) {
       return NextResponse.json(
         { error: "Bài giảng này thuộc lớp học khác." },
+        { status: 403 }
+      );
+    }
+    const sched = getLessonScheduleStatus(lesson);
+    if (sched !== "open") {
+      return NextResponse.json(
+        {
+          error:
+            sched === "upcoming"
+              ? "Bài giảng chưa đến thời hạn mở học."
+              : "Đã hết thời hạn làm bài cho bài giảng này.",
+        },
         { status: 403 }
       );
     }

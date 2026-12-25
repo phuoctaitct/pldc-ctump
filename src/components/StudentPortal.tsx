@@ -45,6 +45,7 @@ import type {
 
 type EnrichedLesson = Lesson & {
   hasPptxDownload?: boolean;
+  scheduleStatus?: "upcoming" | "open" | "expired";
   slideCount: number;
   questionCount: number;
   myProgress: LessonProgress | null;
@@ -100,6 +101,7 @@ export function StudentPortal({
     myProgress: LessonProgress | null;
   } | null>(null);
   const [loadingLesson, setLoadingLesson] = useState(false);
+  const [lessonOpenError, setLessonOpenError] = useState<string | null>(null);
 
   // Private Q&A state
   const [qnaList, setQnaList] = useState<StudentQuestion[]>([]);
@@ -172,13 +174,18 @@ export function StudentPortal({
   }, [fetchQna]);
 
   const openLesson = async (id: string) => {
+    setLessonOpenError(null);
     setSelectedLessonId(id);
     setLoadingLesson(true);
     try {
       const res = await fetch(`/api/lessons/${id}`);
+      const data = await res.json();
       if (res.ok) {
-        const data = await res.json();
         setLessonDetail(data);
+      } else {
+        setSelectedLessonId(null);
+        setLessonDetail(null);
+        setLessonOpenError(data.error || "Không thể mở bài giảng này lúc này.");
       }
     } finally {
       setLoadingLesson(false);
@@ -634,6 +641,13 @@ export function StudentPortal({
                   )}
                 </div>
 
+                {lessonOpenError && (
+                  <div className="flex items-center gap-2 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm font-bold text-[#C8102E]">
+                    <AlertCircle className="h-4 w-4 shrink-0" />
+                    <span>{lessonOpenError}</span>
+                  </div>
+                )}
+
                 {lessons.length === 0 ? (
                   <div className="card-surface p-12 text-center">
                     <p className="text-base font-bold text-slate-700">
@@ -728,6 +742,39 @@ export function StudentPortal({
                                   </span>
                                 )}
                               </div>
+
+                              {(lesson.availableFrom || lesson.availableUntil) && (
+                                <div
+                                  className={`mt-3 rounded-xl border px-3 py-2 text-[11px] font-semibold ${
+                                    lesson.scheduleStatus === "expired" && st !== "completed"
+                                      ? "border-red-200 bg-red-50 text-[#C8102E]"
+                                      : lesson.scheduleStatus === "upcoming"
+                                        ? "border-amber-200 bg-amber-50 text-amber-800"
+                                        : "border-blue-100 bg-blue-50/70 text-[#004389]"
+                                  }`}
+                                >
+                                  <div className="flex flex-wrap items-center justify-between gap-1">
+                                    <span>
+                                      {lesson.availableFrom
+                                        ? `Mở: ${new Date(lesson.availableFrom).toLocaleString("vi-VN", { hour: "2-digit", minute: "2-digit", day: "2-digit", month: "2-digit", year: "numeric" })}`
+                                        : "Đang mở"}
+                                      {lesson.availableUntil
+                                        ? ` · Hạn chót: ${new Date(lesson.availableUntil).toLocaleString("vi-VN", { hour: "2-digit", minute: "2-digit", day: "2-digit", month: "2-digit", year: "numeric" })}`
+                                        : ""}
+                                    </span>
+                                    {lesson.scheduleStatus === "upcoming" && (
+                                      <span className="rounded bg-amber-200 px-1.5 py-0.5 text-[10px] font-extrabold text-amber-900">
+                                        Chưa đến giờ
+                                      </span>
+                                    )}
+                                    {lesson.scheduleStatus === "expired" && st !== "completed" && (
+                                      <span className="rounded bg-[#C8102E] px-1.5 py-0.5 text-[10px] font-extrabold text-white">
+                                        Đã hết hạn
+                                      </span>
+                                    )}
+                                  </div>
+                                </div>
+                              )}
                             </div>
                           </div>
 
@@ -743,17 +790,29 @@ export function StudentPortal({
                                 </span>
                               )}
                             </div>
-                            <button
-                              type="button"
-                              onClick={() => openLesson(lesson.id)}
-                              className={
-                                lesson.type === "youtube"
-                                  ? "btn-crimson py-2 text-xs"
-                                  : "btn-primary py-2 text-xs"
-                              }
-                            >
-                              {lesson.type === "youtube" ? "Vào xem & làm bài" : "Mở bài giảng"}
-                            </button>
+                            {lesson.scheduleStatus === "upcoming" ? (
+                              <span className="inline-flex items-center gap-1 rounded-xl bg-amber-100 px-3 py-2 text-xs font-bold text-amber-900">
+                                <Lock className="h-3.5 w-3.5" />
+                                Chưa mở học
+                              </span>
+                            ) : lesson.scheduleStatus === "expired" && st !== "completed" ? (
+                              <span className="inline-flex items-center gap-1 rounded-xl bg-red-100 px-3 py-2 text-xs font-bold text-[#C8102E]">
+                                <Lock className="h-3.5 w-3.5" />
+                                Đã hết hạn
+                              </span>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => openLesson(lesson.id)}
+                                className={
+                                  lesson.type === "youtube"
+                                    ? "btn-crimson py-2 text-xs"
+                                    : "btn-primary py-2 text-xs"
+                                }
+                              >
+                                {lesson.type === "youtube" ? "Vào xem & làm bài" : "Mở bài giảng"}
+                              </button>
+                            )}
                           </div>
                         </article>
                       );

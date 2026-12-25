@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { db, generateId, isAllowedForClass } from "@/lib/db";
+import { db, generateId, getLessonScheduleStatus, isAllowedForClass } from "@/lib/db";
 import { extractYouTubeId, getSessionFromCookies } from "@/lib/security";
 import type { Question } from "@/lib/types";
 
@@ -30,6 +30,34 @@ export async function GET(
         { error: "Bài giảng này thuộc lớp học khác — bạn không có quyền truy cập." },
         { status: 403 }
       );
+    }
+
+    // Enforce start & end schedule deadlines for students
+    if (user.role === "student") {
+      const sched = getLessonScheduleStatus(lesson);
+      if (sched === "upcoming") {
+        const fromStr = lesson.availableFrom
+          ? new Date(lesson.availableFrom).toLocaleString("vi-VN")
+          : "";
+        return NextResponse.json(
+          { error: `Bài học này chưa mở. Thời gian bắt đầu: ${fromStr}.` },
+          { status: 403 }
+        );
+      }
+      if (sched === "expired") {
+        const existingProg = await db.getStudentLessonProgress(user.id, id);
+        if (existingProg?.status !== "completed") {
+          const untilStr = lesson.availableUntil
+            ? new Date(lesson.availableUntil).toLocaleString("vi-VN")
+            : "";
+          return NextResponse.json(
+            {
+              error: `Đã hết thời hạn học bài này (Hạn chót: ${untilStr}). Vui lòng liên hệ giảng viên nếu có lý do chính đáng.`,
+            },
+            { status: 403 }
+          );
+        }
+      }
     }
 
     const questions = await db.listQuestionsByLesson(id);
@@ -108,6 +136,30 @@ export async function PUT(
       youtubeUrl = String(body.youtubeUrl).trim();
     }
 
+    const nextFrom =
+      body.availableFrom !== undefined
+        ? body.availableFrom
+          ? new Date(String(body.availableFrom)).toISOString()
+          : null
+        : existing.availableFrom ?? null;
+    const nextUntil =
+      body.availableUntil !== undefined
+        ? body.availableUntil
+          ? new Date(String(body.availableUntil)).toISOString()
+          : null
+        : existing.availableUntil ?? null;
+
+    if (
+      nextFrom &&
+      nextUntil &&
+      new Date(nextUntil).getTime() <= new Date(nextFrom).getTime()
+    ) {
+      return NextResponse.json(
+        { error: "Thời hạn kết thúc phải sau thời hạn bắt đầu." },
+        { status: 400 }
+      );
+    }
+
     const updatedLesson = {
       ...existing,
       title: body.title ? String(body.title).trim() : existing.title,
@@ -130,6 +182,8 @@ export async function PUT(
         body.targetClass !== undefined
           ? String(body.targetClass || "all").trim() || "all"
           : existing.targetClass || "all",
+      availableFrom: nextFrom,
+      availableUntil: nextUntil,
       published: body.published !== undefined ? Boolean(body.published) : existing.published,
       updatedAt: new Date().toISOString(),
     };

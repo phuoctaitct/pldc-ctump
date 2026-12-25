@@ -256,6 +256,12 @@ async function ensurePgSchema() {
     "ALTER TABLE lessons ADD COLUMN IF NOT EXISTS target_class TEXT NOT NULL DEFAULT 'all'"
   );
   await pool.query(
+    "ALTER TABLE lessons ADD COLUMN IF NOT EXISTS available_from TIMESTAMPTZ"
+  );
+  await pool.query(
+    "ALTER TABLE lessons ADD COLUMN IF NOT EXISTS available_until TIMESTAMPTZ"
+  );
+  await pool.query(
     "ALTER TABLE exams ADD COLUMN IF NOT EXISTS target_class TEXT NOT NULL DEFAULT 'all'"
   );
   // Auto-backfill existing student classes into classrooms table without touching any existing rows
@@ -522,6 +528,23 @@ export function isAllowedForClass(
   return t.toLowerCase() === s.toLowerCase();
 }
 
+export type LessonScheduleStatus = "upcoming" | "open" | "expired";
+
+export function getLessonScheduleStatus(
+  lesson: Pick<Lesson, "availableFrom" | "availableUntil">,
+  nowMs = Date.now()
+): LessonScheduleStatus {
+  if (lesson.availableFrom) {
+    const startMs = new Date(lesson.availableFrom).getTime();
+    if (!Number.isNaN(startMs) && nowMs < startMs) return "upcoming";
+  }
+  if (lesson.availableUntil) {
+    const endMs = new Date(lesson.availableUntil).getTime();
+    if (!Number.isNaN(endMs) && nowMs > endMs) return "expired";
+  }
+  return "open";
+}
+
 function mapPgUser(r: Record<string, unknown>): User {
   return {
     id: String(r.id),
@@ -572,6 +595,8 @@ function mapPgLesson(r: Record<string, unknown>): Lesson {
     penaltyPoints: Number(r.penalty_points || 2),
     defaultTimeoutSeconds: Number(r.default_timeout_seconds || 8),
     targetClass: r.target_class ? String(r.target_class) : "all",
+    availableFrom: r.available_from ? new Date(String(r.available_from)).toISOString() : null,
+    availableUntil: r.available_until ? new Date(String(r.available_until)).toISOString() : null,
     published: Boolean(r.published),
     createdBy: String(r.created_by),
     createdAt: new Date(String(r.created_at)).toISOString(),
@@ -1368,8 +1393,8 @@ export const db = {
       await ensurePgSchema();
       const pool = getPgPool();
       await pool.query(
-        `INSERT INTO lessons (id, title, chapter, description, type, youtube_url, youtube_id, pptx_file_name, pptx_file_data, slides, duration_seconds, attendance_points, penalty_points, default_timeout_seconds, target_class, published, created_by, created_at, updated_at)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)`,
+        `INSERT INTO lessons (id, title, chapter, description, type, youtube_url, youtube_id, pptx_file_name, pptx_file_data, slides, duration_seconds, attendance_points, penalty_points, default_timeout_seconds, target_class, available_from, available_until, published, created_by, created_at, updated_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)`,
         [
           lesson.id,
           lesson.title,
@@ -1386,6 +1411,8 @@ export const db = {
           lesson.penaltyPoints,
           lesson.defaultTimeoutSeconds,
           lesson.targetClass || "all",
+          lesson.availableFrom || null,
+          lesson.availableUntil || null,
           lesson.published,
           lesson.createdBy,
           lesson.createdAt,
@@ -1429,8 +1456,8 @@ export const db = {
          SET title=$1, chapter=$2, description=$3, youtube_url=$4, youtube_id=$5,
              pptx_file_name=$6, pptx_file_data=$7, slides=$8, duration_seconds=$9,
              attendance_points=$10, penalty_points=$11, default_timeout_seconds=$12,
-             target_class=$13, published=$14, updated_at=$15
-         WHERE id=$16`,
+             target_class=$13, available_from=$14, available_until=$15, published=$16, updated_at=$17
+         WHERE id=$18`,
         [
           lesson.title,
           lesson.chapter,
@@ -1445,6 +1472,8 @@ export const db = {
           lesson.penaltyPoints,
           lesson.defaultTimeoutSeconds,
           lesson.targetClass || "all",
+          lesson.availableFrom || null,
+          lesson.availableUntil || null,
           lesson.published,
           lesson.updatedAt,
           lesson.id,

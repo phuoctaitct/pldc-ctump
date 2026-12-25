@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { db, generateId, isAllowedForClass } from "@/lib/db";
+import { db, generateId, getLessonScheduleStatus, isAllowedForClass } from "@/lib/db";
 import { parsePptxBuffer } from "@/lib/pptx-parser";
 import { extractYouTubeId, getSessionFromCookies } from "@/lib/security";
 import type { Lesson, Question, SlideData } from "@/lib/types";
@@ -28,9 +28,11 @@ export async function GET(request: Request) {
     const statusFilter = url.searchParams.get("status") || "all";
 
     const isLecturer = currentUser.role === "lecturer";
-    const [allLessons, allQuestions] = await Promise.all([
+    const [allLessons, allQuestions, allStudents, allProgress] = await Promise.all([
       db.listLessons(isLecturer),
       db.listAllQuestions(),
+      isLecturer ? db.listStudents() : Promise.resolve([]),
+      isLecturer ? db.listAllProgress() : Promise.resolve([]),
     ]);
 
     // STRICT MULTI-CLASS ISOLATION: Student ONLY sees lessons for "all" or their own class!
@@ -67,10 +69,31 @@ export async function GET(request: Request) {
       void _omitPptxName;
       void _omitCreator;
 
+      // Compute quick unstudied summary per lesson for Lecturer dashboard
+      let unstudiedStats:
+        | { totalEligible: number; completedCount: number; unstudiedCount: number }
+        | undefined;
+      if (isLecturer) {
+        const eligible = allStudents.filter((s) => isAllowedForClass(lesson.targetClass, s.className));
+        const completedIds = new Set(
+          allProgress
+            .filter((p) => p.lessonId === lesson.id && p.status === "completed")
+            .map((p) => p.studentId)
+        );
+        const completedCount = eligible.filter((s) => completedIds.has(s.id)).length;
+        unstudiedStats = {
+          totalEligible: eligible.length,
+          completedCount,
+          unstudiedCount: Math.max(0, eligible.length - completedCount),
+        };
+      }
+
       return {
         ...(isLecturer
           ? { ...lesson, pptxFileData: undefined, hasPptxDownload: Boolean(lesson.pptxFileData) }
           : { ...studentSafeLesson, hasPptxDownload: false }),
+        scheduleStatus: getLessonScheduleStatus(lesson),
+        unstudiedStats,
         slideCount: lesson.slides?.length || 0,
         questionCount: qs.length,
         myProgress: progress,
@@ -143,6 +166,8 @@ export async function POST(request: Request) {
     let penaltyPoints = 2;
     let defaultTimeoutSeconds = 8;
     let targetClass = "all";
+    let availableFrom: string | null = null;
+    let availableUntil: string | null = null;
     let published = true;
     let pptxFileName: string | undefined;
     let pptxFileData: string | undefined;
@@ -164,6 +189,10 @@ export async function POST(request: Request) {
         Math.min(60, Number(formData.get("defaultTimeoutSeconds") || 8))
       );
       targetClass = String(formData.get("targetClass") || "all").trim() || "all";
+      const rawFrom = String(formData.get("availableFrom") || "").trim();
+      const rawUntil = String(formData.get("availableUntil") || "").trim();
+      availableFrom = rawFrom ? new Date(rawFrom).toISOString() : null;
+      availableUntil = rawUntil ? new Date(rawUntil).toISOString() : null;
       published = String(formData.get("published") || "true") !== "false";
 
       const questionsJson = String(formData.get("questions") || "[]");
@@ -209,6 +238,8 @@ export async function POST(request: Request) {
         Math.min(60, Number(body.defaultTimeoutSeconds || 8))
       );
       targetClass = String(body.targetClass || "all").trim() || "all";
+      availableFrom = body.availableFrom ? new Date(String(body.availableFrom)).toISOString() : null;
+      availableUntil = body.availableUntil ? new Date(String(body.availableUntil)).toISOString() : null;
       published = body.published !== false;
       slides = Array.isArray(body.slides) ? body.slides : [];
       rawQuestions = Array.isArray(body.questions) ? body.questions : [];
@@ -216,6 +247,16 @@ export async function POST(request: Request) {
 
     if (!title) {
       return NextResponse.json({ error: "Vui lòng nhập tiêu đề bài giảng." }, { status: 400 });
+    }
+    if (
+      availableFrom &&
+      availableUntil &&
+      new Date(availableUntil).getTime() <= new Date(availableFrom).getTime()
+    ) {
+      return NextResponse.json(
+        { error: "Thời hạn kết thúc phải sau thời hạn bắt đầu." },
+        { status: 400 }
+      );
     }
 
     let youtubeId: string | undefined;
@@ -282,6 +323,8 @@ export async function POST(request: Request) {
       penaltyPoints,
       defaultTimeoutSeconds,
       targetClass,
+      availableFrom,
+      availableUntil,
       published,
       createdBy: session.userId,
       createdAt: now,

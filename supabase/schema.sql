@@ -43,6 +43,8 @@ CREATE TABLE IF NOT EXISTS lessons (
   penalty_points NUMERIC(6,2) NOT NULL DEFAULT 2,
   default_timeout_seconds INTEGER NOT NULL DEFAULT 8,
   target_class TEXT NOT NULL DEFAULT 'all',
+  available_from TIMESTAMPTZ,
+  available_until TIMESTAMPTZ,
   published BOOLEAN NOT NULL DEFAULT TRUE,
   created_by TEXT NOT NULL,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),

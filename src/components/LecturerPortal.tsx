@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   AlertCircle,
   BookOpen,
+  CalendarClock,
   CheckCircle2,
   ClipboardCheck,
   ClipboardCopy,
@@ -18,6 +19,7 @@ import {
   KeyRound,
   Lock,
   LogOut,
+  Mail,
   MessageCircle,
   MessageSquare,
   Pencil,
@@ -41,6 +43,7 @@ import { DropdownMenuBar, type DropdownGroup } from "./DropdownMenuBar";
 import { ClassroomGameLecturer } from "./ClassroomGameLecturer";
 import { ExamLecturerManager } from "./ExamLecturerManager";
 import { ClassroomChatPanel } from "./ClassroomChatPanel";
+import { UnstudiedReminderPanel } from "./UnstudiedReminderPanel";
 import type {
   Classroom,
   Lesson,
@@ -57,6 +60,7 @@ type LecturerView =
   | "classroom_games"
   | "exams_manage"
   | "attendance_table"
+  | "unstudied_reminders"
   | "students_manage"
   | "students_import"
   | "google_sheet"
@@ -103,8 +107,30 @@ export function LecturerPortal({
 
   // Lessons data & filters
   const [lessons, setLessons] = useState<
-    Array<Lesson & { slideCount: number; questionCount: number; hasPptxDownload?: boolean }>
+    Array<
+      Lesson & {
+        slideCount: number;
+        questionCount: number;
+        hasPptxDownload?: boolean;
+        scheduleStatus?: "upcoming" | "open" | "expired";
+        unstudiedStats?: {
+          totalEligible: number;
+          completedCount: number;
+          unstudiedCount: number;
+        };
+      }
+    >
   >([]);
+  const [unstudiedInitialLessonId, setUnstudiedInitialLessonId] = useState<string>("");
+  const [editingScheduleLesson, setEditingScheduleLesson] = useState<{
+    id: string;
+    title: string;
+    targetClass: string;
+    availableFrom: string;
+    availableUntil: string;
+  } | null>(null);
+  const [savingSchedule, setSavingSchedule] = useState(false);
+  const [scheduleErr, setScheduleErr] = useState<string | null>(null);
   const [chapters, setChapters] = useState<string[]>([]);
   const [lessonSearch, setLessonSearch] = useState("");
   const [lessonTypeFilter, setLessonTypeFilter] = useState<"all" | "youtube" | "pptx">("all");
@@ -120,6 +146,8 @@ export function LecturerPortal({
   const [formPenaltyPoints, setFormPenaltyPoints] = useState(2);
   const [formDefaultTimeout, setFormDefaultTimeout] = useState(8);
   const [formTargetClass, setFormTargetClass] = useState("all");
+  const [formAvailableFrom, setFormAvailableFrom] = useState("");
+  const [formAvailableUntil, setFormAvailableUntil] = useState("");
   const [draftQuestions, setDraftQuestions] = useState<DraftQuestion[]>([
     createEmptyQuestion(0, 8),
     createEmptyQuestion(1, 8),
@@ -331,6 +359,8 @@ export function LecturerPortal({
     setFormDescription("");
     setFormYoutubeUrl("");
     setFormPptxFile(null);
+    setFormAvailableFrom("");
+    setFormAvailableUntil("");
     setLessonFeedback(null);
     setDraftQuestions(
       Array.from({ length: count }, (_, i) => createEmptyQuestion(i, formDefaultTimeout))
@@ -369,6 +399,8 @@ export function LecturerPortal({
         fd.set("penaltyPoints", String(formPenaltyPoints));
         fd.set("defaultTimeoutSeconds", String(formDefaultTimeout));
         fd.set("targetClass", formTargetClass);
+        if (formAvailableFrom) fd.set("availableFrom", new Date(formAvailableFrom).toISOString());
+        if (formAvailableUntil) fd.set("availableUntil", new Date(formAvailableUntil).toISOString());
         fd.set("pptxFile", formPptxFile);
         fd.set("questions", JSON.stringify(validQs));
         res = await fetch("/api/lessons", { method: "POST", body: fd });
@@ -386,6 +418,8 @@ export function LecturerPortal({
             penaltyPoints: formPenaltyPoints,
             defaultTimeoutSeconds: formDefaultTimeout,
             targetClass: formTargetClass,
+            availableFrom: formAvailableFrom ? new Date(formAvailableFrom).toISOString() : null,
+            availableUntil: formAvailableUntil ? new Date(formAvailableUntil).toISOString() : null,
             questions: validQs,
           }),
         });
@@ -418,6 +452,47 @@ export function LecturerPortal({
     if (res.ok) {
       await loadLessons();
       await loadAttendance();
+    }
+  };
+
+  const toDatetimeLocalInput = (iso?: string | null): string => {
+    if (!iso) return "";
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return "";
+    const pad = (n: number) => String(n).padStart(2, "0");
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  };
+
+  const handleSaveLessonSchedule = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingScheduleLesson) return;
+    setScheduleErr(null);
+    setSavingSchedule(true);
+    try {
+      const res = await fetch(`/api/lessons/${editingScheduleLesson.id}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          targetClass: editingScheduleLesson.targetClass,
+          availableFrom: editingScheduleLesson.availableFrom
+            ? new Date(editingScheduleLesson.availableFrom).toISOString()
+            : null,
+          availableUntil: editingScheduleLesson.availableUntil
+            ? new Date(editingScheduleLesson.availableUntil).toISOString()
+            : null,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setScheduleErr(data.error || "Không thể lưu thời hạn bài giảng.");
+      } else {
+        setEditingScheduleLesson(null);
+        await loadLessons();
+      }
+    } catch {
+      setScheduleErr("Lỗi kết nối khi lưu thời hạn.");
+    } finally {
+      setSavingSchedule(false);
     }
   };
 
@@ -810,6 +885,13 @@ export function LecturerPortal({
           },
         },
         {
+          id: "unstudied_reminders",
+          label: "SV chưa học & Gửi Mail nhắc nhở",
+          description: "Thống kê số lượng SV chưa học từng video, copy & gửi email BCC",
+          icon: <Mail className="h-4 w-4" />,
+          onSelect: () => setActiveView("unstudied_reminders"),
+        },
+        {
           id: "students_manage",
           label: "Quản lý tài khoản Sinh viên",
           description: "Thêm SV @student.ctump.edu.vn, đặt lại mật khẩu 123456",
@@ -1081,9 +1163,179 @@ export function LecturerPortal({
                       </span>
                     )}
                   </div>
+
+                  {/* Schedule Deadline & Unstudied Student Quick Actions */}
+                  <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-100 bg-slate-50/90 px-3 py-2 text-xs">
+                    <div className="flex flex-wrap items-center gap-2 text-slate-600">
+                      <CalendarClock className="h-3.5 w-3.5 text-[#004389]" />
+                      {l.availableFrom || l.availableUntil ? (
+                        <span>
+                          {l.availableFrom
+                            ? `Mở: ${new Date(l.availableFrom).toLocaleString("vi-VN", { hour: "2-digit", minute: "2-digit", day: "2-digit", month: "2-digit" })}`
+                            : "Mở ngay"}
+                          {l.availableUntil
+                            ? ` → Hạn: ${new Date(l.availableUntil).toLocaleString("vi-VN", { hour: "2-digit", minute: "2-digit", day: "2-digit", month: "2-digit" })}`
+                            : ""}
+                        </span>
+                      ) : (
+                        <span className="text-slate-400">Chưa giới hạn thời gian</span>
+                      )}
+                      {l.scheduleStatus === "expired" && (
+                        <span className="rounded bg-red-100 px-1.5 py-0.5 text-[10px] font-extrabold text-[#C8102E]">
+                          Hết hạn
+                        </span>
+                      )}
+                      {l.scheduleStatus === "upcoming" && (
+                        <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-extrabold text-amber-800">
+                          Sắp mở
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setScheduleErr(null);
+                          setEditingScheduleLesson({
+                            id: l.id,
+                            title: l.title,
+                            targetClass: l.targetClass || "all",
+                            availableFrom: toDatetimeLocalInput(l.availableFrom),
+                            availableUntil: toDatetimeLocalInput(l.availableUntil),
+                          });
+                        }}
+                        className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-bold text-[#004389] hover:bg-blue-50"
+                      >
+                        <CalendarClock className="h-3.5 w-3.5" />
+                        Cài thời hạn
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setUnstudiedInitialLessonId(l.id);
+                          setActiveView("unstudied_reminders");
+                        }}
+                        className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-extrabold ${
+                          (l.unstudiedStats?.unstudiedCount || 0) > 0
+                            ? "bg-red-50 text-[#C8102E] ring-1 ring-red-200 hover:bg-[#C8102E] hover:text-white"
+                            : "bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200"
+                        }`}
+                      >
+                        <Mail className="h-3.5 w-3.5" />
+                        Chưa học: {l.unstudiedStats?.unstudiedCount ?? 0}/
+                        {l.unstudiedStats?.totalEligible ?? 0} SV
+                      </button>
+                    </div>
+                  </div>
                 </div>
               ))}
             </div>
+
+            {/* MODAL: EDIT START/END SCHEDULE & CLASS SCOPE FOR EXISTING VIDEO/LESSON */}
+            {editingScheduleLesson && (
+              <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-sm">
+                <form
+                  onSubmit={handleSaveLessonSchedule}
+                  className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl"
+                >
+                  <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+                    <h4 className="flex items-center gap-2 text-base font-extrabold text-[#004389]">
+                      <CalendarClock className="h-4 w-4 text-[#C8102E]" />
+                      Cài đặt Thời hạn học &amp; Phạm vi lớp
+                    </h4>
+                    <button
+                      type="button"
+                      onClick={() => setEditingScheduleLesson(null)}
+                      className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                    >
+                      <X className="h-5 w-5" />
+                    </button>
+                  </div>
+
+                  <p className="mt-3 text-xs font-bold text-slate-700">
+                    Bài học: <span className="text-[#004389]">{editingScheduleLesson.title}</span>
+                  </p>
+
+                  <div className="mt-4 space-y-3">
+                    <div>
+                      <label className="mb-1 block text-xs font-bold text-slate-600">
+                        Thời hạn bắt đầu (để trống nếu mở ngay)
+                      </label>
+                      <input
+                        type="datetime-local"
+                        value={editingScheduleLesson.availableFrom}
+                        onChange={(e) =>
+                          setEditingScheduleLesson({
+                            ...editingScheduleLesson,
+                            availableFrom: e.target.value,
+                          })
+                        }
+                        className="input-field text-xs"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-xs font-bold text-slate-600">
+                        Thời hạn kết thúc / Hạn chót (để trống nếu không giới hạn)
+                      </label>
+                      <input
+                        type="datetime-local"
+                        value={editingScheduleLesson.availableUntil}
+                        onChange={(e) =>
+                          setEditingScheduleLesson({
+                            ...editingScheduleLesson,
+                            availableUntil: e.target.value,
+                          })
+                        }
+                        className="input-field text-xs"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-xs font-bold text-slate-600">
+                        Phạm vi lớp được xem
+                      </label>
+                      <select
+                        value={editingScheduleLesson.targetClass}
+                        onChange={(e) =>
+                          setEditingScheduleLesson({
+                            ...editingScheduleLesson,
+                            targetClass: e.target.value,
+                          })
+                        }
+                        className="input-field text-xs"
+                      >
+                        <option value="all">Tất cả các lớp</option>
+                        {classes.map((c) => (
+                          <option key={c} value={c}>
+                            Chỉ riêng lớp {c}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    {scheduleErr && (
+                      <div className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-bold text-[#C8102E]">
+                        {scheduleErr}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="mt-5 flex justify-end gap-2 border-t border-slate-100 pt-4">
+                    <button
+                      type="button"
+                      onClick={() => setEditingScheduleLesson(null)}
+                      className="btn-outline"
+                    >
+                      Hủy
+                    </button>
+                    <button type="submit" disabled={savingSchedule} className="btn-crimson">
+                      <Save className="h-4 w-4" />
+                      {savingSchedule ? "Đang lưu..." : "Lưu thời hạn"}
+                    </button>
+                  </div>
+                </form>
+              </div>
+            )}
           </div>
         )}
 
@@ -1168,6 +1420,28 @@ export function LecturerPortal({
                       </option>
                     ))}
                   </select>
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-bold text-slate-600">
+                    Thời hạn bắt đầu mở học (tùy chọn)
+                  </label>
+                  <input
+                    type="datetime-local"
+                    value={formAvailableFrom}
+                    onChange={(e) => setFormAvailableFrom(e.target.value)}
+                    className="input-field"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-bold text-slate-600">
+                    Thời hạn kết thúc / Hạn chót học (tùy chọn)
+                  </label>
+                  <input
+                    type="datetime-local"
+                    value={formAvailableUntil}
+                    onChange={(e) => setFormAvailableUntil(e.target.value)}
+                    className="input-field"
+                  />
                 </div>
                 <div className="md:col-span-2">
                   <label className="mb-1 block text-xs font-bold text-slate-600">
@@ -1475,6 +1749,15 @@ export function LecturerPortal({
 
         {/* VIEW: 400-STUDENT EXAM & PROCTOR MONITOR */}
         {activeView === "exams_manage" && <ExamLecturerManager classes={classes} />}
+
+        {/* VIEW: UNSTUDIED STUDENTS & EMAIL REMINDER */}
+        {activeView === "unstudied_reminders" && (
+          <UnstudiedReminderPanel
+            lessons={lessons}
+            classes={classes}
+            initialLessonId={unstudiedInitialLessonId}
+          />
+        )}
 
         {/* VIEW 4: ATTENDANCE SUMMARY TABLE */}
         {activeView === "attendance_table" && (

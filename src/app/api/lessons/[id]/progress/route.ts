@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { db, isAllowedForClass } from "@/lib/db";
+import { db, getLessonScheduleStatus, isAllowedForClass } from "@/lib/db";
 import { getSessionFromCookies } from "@/lib/security";
 
 export async function POST(
@@ -18,6 +18,12 @@ export async function POST(
     ]);
     if (!student || !lesson || !isAllowedForClass(lesson.targetClass, student.className)) {
       return NextResponse.json({ error: "Không có quyền truy cập bài giảng này." }, { status: 403 });
+    }
+    if (getLessonScheduleStatus(lesson) !== "open") {
+      return NextResponse.json(
+        { error: "Ngoài thời hạn học của bài giảng này." },
+        { status: 403 }
+      );
     }
     const body = await request.json();
 
