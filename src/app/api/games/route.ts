@@ -58,8 +58,10 @@ export async function GET(request: Request) {
       )
       .map((g) => {
         const mySub = mySubs.find((s) => s.gameId === g.id) || null;
+        const { createdBy: _omitCreator, ...safeGame } = g;
+        void _omitCreator;
         return {
-          ...g,
+          ...safeGame,
           pickedStudentIds: [], // Privacy: never expose other students' IDs
           questions: g.questions.map((q) =>
             mySub ? q : { ...q, correctOptionIndex: -1, explanation: "" }

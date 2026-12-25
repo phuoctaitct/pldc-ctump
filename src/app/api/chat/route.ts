@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { db, generateId } from "@/lib/db";
-import { getSessionFromCookies } from "@/lib/security";
+import { getSessionFromCookies, maskStudentCode } from "@/lib/security";
 
 export async function GET(request: Request) {
   try {
@@ -52,17 +52,41 @@ export async function GET(request: Request) {
           ? [user.className]
           : [];
 
-    // Online members: lecturer sees all online students; students ONLY see lecturer + classmates in THEIR OWN class!
+    // Online members: lecturer sees all online students; students ONLY see lecturer + classmates in THEIR OWN class (with classmate MSSV masked!)
     const onlineMembers =
       user.role === "lecturer"
         ? allOnline
-        : allOnline.filter(
-            (m) => m.role === "lecturer" || m.className === user.className || m.id === user.id
-          );
+        : allOnline
+            .filter(
+              (m) => m.role === "lecturer" || m.className === user.className || m.id === user.id
+            )
+            .map((m) => ({
+              ...m,
+              studentCode:
+                m.role === "lecturer"
+                  ? "Giảng viên"
+                  : m.id === user.id
+                    ? m.studentCode
+                    : maskStudentCode(m.studentCode),
+            }));
+
+    // Mask classmates' MSSV in chat messages for student privacy
+    const safeMessages =
+      user.role === "lecturer"
+        ? messages
+        : messages.map((msg) => ({
+            ...msg,
+            senderCode:
+              msg.senderRole === "lecturer"
+                ? "Giảng viên"
+                : msg.senderId === user.id
+                  ? msg.senderCode
+                  : maskStudentCode(msg.senderCode),
+          }));
 
     return NextResponse.json({
       room,
-      messages,
+      messages: safeMessages,
       onlineMembers,
       classes,
       onlineCount: onlineMembers.length,

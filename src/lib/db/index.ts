@@ -4,6 +4,13 @@ import path from "path";
 import crypto from "crypto";
 import { Pool } from "pg";
 import { createInitialSeedData } from "../seed";
+import {
+  decryptField,
+  decryptJson,
+  encryptField,
+  encryptJson,
+  isEncryptedField,
+} from "../security";
 import type {
   Attempt,
   ChatMessage,
@@ -265,7 +272,151 @@ async function ensurePgSchema() {
       [generateId("cls"), cname]
     );
   }
+
+  // Re-encrypt all existing plaintext sensitive records in Neon Postgres in-place (AES-256-GCM, 100% lossless!)
+  await reEncryptExistingPgData(pool);
   pgInitialized = true;
+}
+
+async function reEncryptExistingPgData(pool: Pool) {
+  // 1. Encrypt users PII (full_name, dob, gender); passwords already use unique-salt scrypt!
+  const uRows = await pool.query("SELECT id, full_name, dob, gender FROM users");
+  for (const r of uRows.rows) {
+    const fn = String(r.full_name || "");
+    const dob = String(r.dob || "");
+    const gd = String(r.gender || "");
+    if ((fn && !isEncryptedField(fn)) || (dob && !isEncryptedField(dob)) || (gd && !isEncryptedField(gd))) {
+      await pool.query(
+        "UPDATE users SET full_name = $1, dob = $2, gender = $3 WHERE id = $4",
+        [encryptField(fn), encryptField(dob), encryptField(gd), r.id]
+      );
+    }
+  }
+
+  // 2. Encrypt lessons content (description, youtube_url, youtube_id, pptx_file_data, slides)
+  const lRows = await pool.query(
+    "SELECT id, description, youtube_url, youtube_id, pptx_file_data, slides FROM lessons"
+  );
+  for (const r of lRows.rows) {
+    const desc = String(r.description || "");
+    const ytUrl = r.youtube_url ? String(r.youtube_url) : "";
+    const ytId = r.youtube_id ? String(r.youtube_id) : "";
+    const pptx = r.pptx_file_data ? String(r.pptx_file_data) : "";
+    const slidesNeedsEnc =
+      r.slides && !(typeof r.slides === "object" && !Array.isArray(r.slides) && "__enc" in r.slides);
+    if (
+      (desc && !isEncryptedField(desc)) ||
+      (ytUrl && !isEncryptedField(ytUrl)) ||
+      (ytId && !isEncryptedField(ytId)) ||
+      (pptx && !isEncryptedField(pptx)) ||
+      slidesNeedsEnc
+    ) {
+      await pool.query(
+        `UPDATE lessons
+         SET description = $1, youtube_url = $2, youtube_id = $3, pptx_file_data = $4, slides = $5
+         WHERE id = $6`,
+        [
+          encryptField(desc),
+          ytUrl ? encryptField(ytUrl) : null,
+          ytId ? encryptField(ytId) : null,
+          pptx ? encryptField(pptx) : null,
+          JSON.stringify(slidesNeedsEnc ? encryptJson(r.slides) : r.slides),
+          r.id,
+        ]
+      );
+    }
+  }
+
+  // 3. Encrypt questions (prompt, options, explanation)
+  const qRows = await pool.query("SELECT id, prompt, options, explanation FROM questions");
+  for (const r of qRows.rows) {
+    const prompt = String(r.prompt || "");
+    const expl = String(r.explanation || "");
+    const optsNeedsEnc =
+      r.options && !(typeof r.options === "object" && !Array.isArray(r.options) && "__enc" in r.options);
+    if ((prompt && !isEncryptedField(prompt)) || (expl && !isEncryptedField(expl)) || optsNeedsEnc) {
+      await pool.query(
+        "UPDATE questions SET prompt = $1, options = $2, explanation = $3 WHERE id = $4",
+        [
+          encryptField(prompt),
+          JSON.stringify(optsNeedsEnc ? encryptJson(r.options) : r.options),
+          encryptField(expl),
+          r.id,
+        ]
+      );
+    }
+  }
+
+  // 4. Encrypt exams (description, access_code, questions)
+  const eRows = await pool.query("SELECT id, description, access_code, questions FROM exams");
+  for (const r of eRows.rows) {
+    const desc = String(r.description || "");
+    const code = String(r.access_code || "");
+    const qsNeedsEnc =
+      r.questions && !(typeof r.questions === "object" && !Array.isArray(r.questions) && "__enc" in r.questions);
+    if ((desc && !isEncryptedField(desc)) || (code && !isEncryptedField(code)) || qsNeedsEnc) {
+      await pool.query(
+        "UPDATE exams SET description = $1, access_code = $2, questions = $3 WHERE id = $4",
+        [
+          encryptField(desc),
+          encryptField(code),
+          JSON.stringify(qsNeedsEnc ? encryptJson(r.questions) : r.questions),
+          r.id,
+        ]
+      );
+    }
+  }
+
+  // 5. Encrypt chat_messages (sender_name, content)
+  const cRows = await pool.query("SELECT id, sender_name, content FROM chat_messages");
+  for (const r of cRows.rows) {
+    const sn = String(r.sender_name || "");
+    const ct = String(r.content || "");
+    if ((sn && !isEncryptedField(sn)) || (ct && !isEncryptedField(ct))) {
+      await pool.query(
+        "UPDATE chat_messages SET sender_name = $1, content = $2 WHERE id = $3",
+        [encryptField(sn), encryptField(ct), r.id]
+      );
+    }
+  }
+
+  // 6. Encrypt student_qna (student_name, subject, content, answer)
+  const qnaRows = await pool.query("SELECT id, student_name, subject, content, answer FROM student_qna");
+  for (const r of qnaRows.rows) {
+    const sn = String(r.student_name || "");
+    const sub = String(r.subject || "");
+    const ct = String(r.content || "");
+    const ans = r.answer ? String(r.answer) : "";
+    if (
+      (sn && !isEncryptedField(sn)) ||
+      (sub && !isEncryptedField(sub)) ||
+      (ct && !isEncryptedField(ct)) ||
+      (ans && !isEncryptedField(ans))
+    ) {
+      await pool.query(
+        "UPDATE student_qna SET student_name = $1, subject = $2, content = $3, answer = $4 WHERE id = $5",
+        [
+          encryptField(sn),
+          encryptField(sub),
+          encryptField(ct),
+          ans ? encryptField(ans) : null,
+          r.id,
+        ]
+      );
+    }
+  }
+
+  // 7. Encrypt system_settings Google Sheet webhook secret URL
+  const sRows = await pool.query("SELECT id, google_sheet_webhook_url FROM system_settings WHERE id = 1");
+  if (sRows.rows[0]) {
+    const url = String(sRows.rows[0].google_sheet_webhook_url || "");
+    if (url && !isEncryptedField(url)) {
+      await pool.query(
+        "UPDATE system_settings SET google_sheet_webhook_url = $1 WHERE id = 1",
+        [encryptField(url)]
+      );
+    }
+  }
 }
 
 // =========================================================================
@@ -279,12 +430,18 @@ function ensureLocalDb(): DatabaseSchema {
   }
   if (!fs.existsSync(DB_FILE_PATH)) {
     const seed = createInitialSeedData();
-    fs.writeFileSync(DB_FILE_PATH, JSON.stringify(seed, null, 2), "utf8");
+    saveLocalDb(seed);
     return seed;
   }
   try {
     const raw = fs.readFileSync(DB_FILE_PATH, "utf8");
-    const parsed = JSON.parse(raw) as Partial<DatabaseSchema>;
+    const outer = JSON.parse(raw) as Record<string, unknown>;
+    let parsed: Partial<DatabaseSchema>;
+    if (outer && typeof outer.__vault === "string" && isEncryptedField(outer.__vault)) {
+      parsed = JSON.parse(decryptField(outer.__vault)) as Partial<DatabaseSchema>;
+    } else {
+      parsed = outer as Partial<DatabaseSchema>;
+    }
     return {
       users: parsed.users || [],
       classrooms: parsed.classrooms || [],
@@ -311,7 +468,7 @@ function ensureLocalDb(): DatabaseSchema {
     };
   } catch {
     const seed = createInitialSeedData();
-    fs.writeFileSync(DB_FILE_PATH, JSON.stringify(seed, null, 2), "utf8");
+    saveLocalDb(seed);
     return seed;
   }
 }
@@ -321,7 +478,12 @@ function saveLocalDb(data: DatabaseSchema) {
     fs.mkdirSync(DATA_DIR, { recursive: true });
   }
   const tmpPath = `${DB_FILE_PATH}.${crypto.randomBytes(4).toString("hex")}.tmp`;
-  fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2), "utf8");
+  // Store entire local JSON database inside an AES-256-GCM authenticated vault
+  const vaultPayload = JSON.stringify({
+    __vault: encryptField(JSON.stringify(data)),
+    __alg: "AES-256-GCM",
+  });
+  fs.writeFileSync(tmpPath, vaultPayload, "utf8");
   fs.renameSync(tmpPath, DB_FILE_PATH);
 }
 
@@ -364,11 +526,11 @@ function mapPgUser(r: Record<string, unknown>): User {
   return {
     id: String(r.id),
     email: String(r.email),
-    fullName: String(r.full_name),
+    fullName: decryptField(String(r.full_name || "")),
     studentCode: String(r.student_code || ""),
     className: String(r.class_name || ""),
-    gender: r.gender ? String(r.gender) : "",
-    dob: r.dob ? String(r.dob) : "",
+    gender: r.gender ? decryptField(String(r.gender)) : "",
+    dob: r.dob ? decryptField(String(r.dob)) : "",
     role: r.role as User["role"],
     passwordHash: String(r.password_hash),
     mustChangePassword: Boolean(r.must_change_password),
@@ -383,11 +545,11 @@ function mapPgChat(r: Record<string, unknown>): ChatMessage {
     id: String(r.id),
     room: String(r.room || "all"),
     senderId: String(r.sender_id),
-    senderName: String(r.sender_name),
+    senderName: decryptField(String(r.sender_name || "")),
     senderCode: String(r.sender_code || ""),
     senderClass: String(r.sender_class || ""),
     senderRole: r.sender_role as ChatMessage["senderRole"],
-    content: String(r.content),
+    content: decryptField(String(r.content || "")),
     pinned: Boolean(r.pinned),
     createdAt: new Date(String(r.created_at)).toISOString(),
   };
@@ -398,13 +560,13 @@ function mapPgLesson(r: Record<string, unknown>): Lesson {
     id: String(r.id),
     title: String(r.title),
     chapter: String(r.chapter || ""),
-    description: String(r.description || ""),
+    description: decryptField(String(r.description || "")),
     type: r.type as Lesson["type"],
-    youtubeUrl: r.youtube_url ? String(r.youtube_url) : undefined,
-    youtubeId: r.youtube_id ? String(r.youtube_id) : undefined,
+    youtubeUrl: r.youtube_url ? decryptField(String(r.youtube_url)) : undefined,
+    youtubeId: r.youtube_id ? decryptField(String(r.youtube_id)) : undefined,
     pptxFileName: r.pptx_file_name ? String(r.pptx_file_name) : undefined,
-    pptxFileData: r.pptx_file_data ? String(r.pptx_file_data) : undefined,
-    slides: Array.isArray(r.slides) ? r.slides : [],
+    pptxFileData: r.pptx_file_data ? decryptField(String(r.pptx_file_data)) : undefined,
+    slides: decryptJson(r.slides, []),
     durationSeconds: Number(r.duration_seconds || 0),
     attendancePoints: Number(r.attendance_points || 10),
     penaltyPoints: Number(r.penalty_points || 2),
@@ -418,14 +580,15 @@ function mapPgLesson(r: Record<string, unknown>): Lesson {
 }
 
 function mapPgQuestion(r: Record<string, unknown>): Question {
+  const opts = decryptJson<unknown[]>(r.options, []);
   return {
     id: String(r.id),
     lessonId: String(r.lesson_id),
     orderIndex: Number(r.order_index || 1),
-    prompt: String(r.prompt),
-    options: Array.isArray(r.options) ? r.options.map(String) : [],
+    prompt: decryptField(String(r.prompt || "")),
+    options: Array.isArray(opts) ? opts.map(String) : [],
     correctOptionIndex: Number(r.correct_option_index || 0),
-    explanation: r.explanation ? String(r.explanation) : "",
+    explanation: r.explanation ? decryptField(String(r.explanation)) : "",
     triggerTimeSeconds:
       r.trigger_time_seconds === null || r.trigger_time_seconds === undefined
         ? null
@@ -479,14 +642,14 @@ function mapPgQna(r: Record<string, unknown>): StudentQuestion {
     id: String(r.id),
     studentId: String(r.student_id),
     studentEmail: String(r.student_email),
-    studentName: String(r.student_name),
+    studentName: decryptField(String(r.student_name || "")),
     studentCode: String(r.student_code || ""),
     lessonId: r.lesson_id ? String(r.lesson_id) : null,
     lessonTitle: r.lesson_title ? String(r.lesson_title) : null,
-    subject: String(r.subject),
-    content: String(r.content),
+    subject: decryptField(String(r.subject || "")),
+    content: decryptField(String(r.content || "")),
     status: r.status as StudentQuestion["status"],
-    answer: r.answer ? String(r.answer) : null,
+    answer: r.answer ? decryptField(String(r.answer)) : null,
     answeredBy: r.answered_by ? String(r.answered_by) : null,
     answeredAt: r.answered_at ? new Date(String(r.answered_at)).toISOString() : null,
     createdAt: new Date(String(r.created_at)).toISOString(),
@@ -533,7 +696,7 @@ function mapPgExam(r: Record<string, unknown>): Exam {
   return {
     id: String(r.id),
     title: String(r.title),
-    description: String(r.description || ""),
+    description: decryptField(String(r.description || "")),
     durationMinutes: Number(r.duration_minutes || 30),
     maxScore: Number(r.max_score || 10),
     shuffleQuestions: Boolean(r.shuffle_questions),
@@ -543,8 +706,8 @@ function mapPgExam(r: Record<string, unknown>): Exam {
     autoSubmitOnMaxWarnings: Boolean(r.auto_submit_on_max_warnings),
     status: r.status as Exam["status"],
     targetClass: r.target_class ? String(r.target_class) : "all",
-    accessCode: String(r.access_code || ""),
-    questions: Array.isArray(r.questions) ? r.questions : [],
+    accessCode: decryptField(String(r.access_code || "")),
+    questions: decryptJson(r.questions, []),
     createdBy: String(r.created_by),
     createdAt: new Date(String(r.created_at)).toISOString(),
     updatedAt: new Date(String(r.updated_at)).toISOString(),
@@ -631,7 +794,7 @@ export const db = {
         [
           user.id,
           user.email.toLowerCase(),
-          user.fullName,
+          encryptField(user.fullName),
           user.studentCode,
           user.className,
           user.role,
@@ -695,7 +858,7 @@ export const db = {
       );
       return rows.map((r) => ({
         id: String(r.id),
-        fullName: String(r.full_name),
+        fullName: decryptField(String(r.full_name || "")),
         studentCode: String(r.student_code || ""),
         className: String(r.class_name || ""),
         role: r.role as OnlineMember["role"],
@@ -778,11 +941,11 @@ export const db = {
           msg.id,
           msg.room,
           msg.senderId,
-          msg.senderName,
+          encryptField(msg.senderName),
           msg.senderCode,
           msg.senderClass,
           msg.senderRole,
-          msg.content,
+          encryptField(msg.content),
           Boolean(msg.pinned),
           msg.createdAt,
         ]
@@ -889,7 +1052,7 @@ export const db = {
              password_hash = $5, must_change_password = $6
          WHERE id = $7 AND role = 'student'`,
         [
-          nextFullName,
+          encryptField(nextFullName),
           nextClassName,
           nextStudentCode,
           nextEmail,
@@ -901,7 +1064,7 @@ export const db = {
       // Keep denormalized student metadata synced in related records
       await pool.query(
         "UPDATE student_qna SET student_name = $1, student_code = $2, student_email = $3 WHERE student_id = $4",
-        [nextFullName, nextStudentCode, nextEmail, userId]
+        [encryptField(nextFullName), nextStudentCode, nextEmail, userId]
       );
       await pool.query(
         "UPDATE game_submissions SET student_name = $1, student_code = $2, class_name = $3 WHERE student_id = $4",
@@ -913,7 +1076,7 @@ export const db = {
       );
       await pool.query(
         "UPDATE chat_messages SET sender_name = $1, sender_code = $2, sender_class = $3 WHERE sender_id = $4",
-        [nextFullName, nextStudentCode, nextClassName, userId]
+        [encryptField(nextFullName), nextStudentCode, nextClassName, userId]
       );
       return this.findUserById(userId);
     }
@@ -1211,13 +1374,13 @@ export const db = {
           lesson.id,
           lesson.title,
           lesson.chapter,
-          lesson.description,
+          encryptField(lesson.description),
           lesson.type,
-          lesson.youtubeUrl || null,
-          lesson.youtubeId || null,
+          lesson.youtubeUrl ? encryptField(lesson.youtubeUrl) : null,
+          lesson.youtubeId ? encryptField(lesson.youtubeId) : null,
           lesson.pptxFileName || null,
-          lesson.pptxFileData || null,
-          JSON.stringify(lesson.slides || []),
+          lesson.pptxFileData ? encryptField(lesson.pptxFileData) : null,
+          JSON.stringify(encryptJson(lesson.slides || [])),
           lesson.durationSeconds,
           lesson.attendancePoints,
           lesson.penaltyPoints,
@@ -1237,10 +1400,10 @@ export const db = {
             q.id,
             q.lessonId,
             q.orderIndex,
-            q.prompt,
-            JSON.stringify(q.options),
+            encryptField(q.prompt),
+            JSON.stringify(encryptJson(q.options)),
             q.correctOptionIndex,
-            q.explanation || "",
+            encryptField(q.explanation || ""),
             q.triggerTimeSeconds,
             q.timeLimitSeconds,
             q.points,
@@ -1271,12 +1434,12 @@ export const db = {
         [
           lesson.title,
           lesson.chapter,
-          lesson.description,
-          lesson.youtubeUrl || null,
-          lesson.youtubeId || null,
+          encryptField(lesson.description),
+          lesson.youtubeUrl ? encryptField(lesson.youtubeUrl) : null,
+          lesson.youtubeId ? encryptField(lesson.youtubeId) : null,
           lesson.pptxFileName || null,
-          lesson.pptxFileData || null,
-          JSON.stringify(lesson.slides || []),
+          lesson.pptxFileData ? encryptField(lesson.pptxFileData) : null,
+          JSON.stringify(encryptJson(lesson.slides || [])),
           lesson.durationSeconds,
           lesson.attendancePoints,
           lesson.penaltyPoints,
@@ -1297,10 +1460,10 @@ export const db = {
               q.id,
               q.lessonId,
               q.orderIndex,
-              q.prompt,
-              JSON.stringify(q.options),
+              encryptField(q.prompt),
+              JSON.stringify(encryptJson(q.options)),
               q.correctOptionIndex,
-              q.explanation || "",
+              encryptField(q.explanation || ""),
               q.triggerTimeSeconds,
               q.timeLimitSeconds,
               q.points,
@@ -1717,14 +1880,14 @@ export const db = {
           item.id,
           item.studentId,
           item.studentEmail,
-          item.studentName,
+          encryptField(item.studentName),
           item.studentCode,
           item.lessonId,
           item.lessonTitle,
-          item.subject,
-          item.content,
+          encryptField(item.subject),
+          encryptField(item.content),
           item.status,
-          item.answer,
+          item.answer ? encryptField(item.answer) : null,
           item.answeredBy,
           item.answeredAt,
           item.createdAt,
@@ -1749,7 +1912,7 @@ export const db = {
       const { rows } = await getPgPool().query(
         `UPDATE student_qna SET answer=$1, answered_by=$2, answered_at=$3, status='answered'
          WHERE id=$4 RETURNING *`,
-        [answer, answeredBy, now, qnaId]
+        [encryptField(answer), answeredBy, now, qnaId]
       );
       return rows[0] ? mapPgQna(rows[0]) : null;
     }
@@ -1772,7 +1935,7 @@ export const db = {
       if (rows[0]) {
         const r = rows[0];
         return {
-          googleSheetWebhookUrl: String(r.google_sheet_webhook_url || ""),
+          googleSheetWebhookUrl: decryptField(String(r.google_sheet_webhook_url || "")),
           googleSheetAutoSync: Boolean(r.google_sheet_auto_sync),
           lastSheetSyncAt: r.last_sheet_sync_at
             ? new Date(String(r.last_sheet_sync_at)).toISOString()
@@ -1806,7 +1969,7 @@ export const db = {
            default_penalty_points=EXCLUDED.default_penalty_points,
            default_question_time_seconds=EXCLUDED.default_question_time_seconds`,
         [
-          next.googleSheetWebhookUrl,
+          encryptField(next.googleSheetWebhookUrl),
           next.googleSheetAutoSync,
           next.lastSheetSyncAt,
           next.courseName,
@@ -2048,7 +2211,7 @@ export const db = {
         [
           exam.id,
           exam.title,
-          exam.description,
+          encryptField(exam.description),
           exam.durationMinutes,
           exam.maxScore,
           exam.shuffleQuestions,
@@ -2058,8 +2221,8 @@ export const db = {
           exam.autoSubmitOnMaxWarnings,
           exam.status,
           exam.targetClass || "all",
-          exam.accessCode,
-          JSON.stringify(exam.questions),
+          encryptField(exam.accessCode),
+          JSON.stringify(encryptJson(exam.questions)),
           exam.createdBy,
           exam.createdAt,
           exam.updatedAt,
@@ -2080,7 +2243,7 @@ export const db = {
         `UPDATE exams SET title=$1, description=$2, duration_minutes=$3, max_score=$4, shuffle_questions=$5, shuffle_options=$6, away_warning_seconds=$7, max_away_warnings=$8, auto_submit_on_max_warnings=$9, status=$10, target_class=$11, access_code=$12, questions=$13, updated_at=$14 WHERE id=$15`,
         [
           exam.title,
-          exam.description,
+          encryptField(exam.description),
           exam.durationMinutes,
           exam.maxScore,
           exam.shuffleQuestions,
@@ -2090,8 +2253,8 @@ export const db = {
           exam.autoSubmitOnMaxWarnings,
           exam.status,
           exam.targetClass || "all",
-          exam.accessCode,
-          JSON.stringify(exam.questions),
+          encryptField(exam.accessCode),
+          JSON.stringify(encryptJson(exam.questions)),
           exam.updatedAt,
           exam.id,
         ]

@@ -10,7 +10,7 @@ const precomputedHashes = seedHashes as {
 
 export function createInitialSeedData(): DatabaseSchema {
   const now = new Date().toISOString();
-  const lecturerHash = precomputedHashes.lecturer || hashPassword("Ctump@2026");
+  const lecturerHash = precomputedHashes.lecturer;
 
   const lecturerUser: User = {
     id: "usr_lecturer_01",

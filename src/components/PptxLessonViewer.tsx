@@ -8,7 +8,6 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock,
-  Download,
   FileText,
   Lock,
   Play,
@@ -21,6 +20,7 @@ interface PptxLessonViewerProps {
   questions: Question[];
   initialAttempts: Attempt[];
   initialProgress: LessonProgress | null;
+  studentWatermark?: string;
   onProgressUpdated: (progress: LessonProgress) => void;
 }
 
@@ -29,6 +29,7 @@ export function PptxLessonViewer({
   questions,
   initialAttempts,
   initialProgress,
+  studentWatermark,
   onProgressUpdated,
 }: PptxLessonViewerProps) {
   const slides = lesson.slides || [];
@@ -169,34 +170,41 @@ export function PptxLessonViewer({
   };
 
   return (
-    <div className="space-y-5">
+    <div
+      className="space-y-5 select-none print:hidden"
+      onContextMenu={(e) => e.preventDefault()}
+      onCopy={(e) => e.preventDefault()}
+    >
       {/* Slide Presentation Canvas */}
       <div className="overflow-hidden rounded-2xl border-2 border-[#004389]/20 bg-white shadow-lg">
         {/* Top Slide Bar */}
         <div className="flex flex-wrap items-center justify-between gap-2 bg-gradient-to-r from-[#002B5C] via-[#004389] to-[#0B5ED7] px-5 py-3 text-white">
           <div className="flex items-center gap-2 text-xs font-bold sm:text-sm">
             <FileText className="h-4 w-4 text-sky-200" />
-            <span>{lesson.pptxFileName || lesson.title}</span>
+            <span>{lesson.title}</span>
           </div>
           <div className="flex items-center gap-2">
             <span className="rounded-full bg-white/15 px-3 py-1 text-xs font-semibold">
               Đã xem {Math.min(viewedSlides.length, slides.length)}/{slides.length} slide
             </span>
-            {lesson.hasPptxDownload && (
-              <a
-                href={`/api/lessons/${lesson.id}/download`}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-white/15 px-3 py-1 text-xs font-bold text-white transition hover:bg-white/25"
-              >
-                <Download className="h-3.5 w-3.5" />
-                Tải PPTX
-              </a>
-            )}
+            <span className="inline-flex items-center gap-1 rounded-full bg-[#C8102E]/90 px-2.5 py-1 text-[11px] font-bold text-white">
+              <Lock className="h-3 w-3" />
+              Nội bộ · Không tải xuống
+            </span>
           </div>
         </div>
 
         {/* 16:9 Slide Stage */}
         {currentSlide ? (
-          <div className="relative flex min-h-[340px] flex-col justify-between bg-gradient-to-br from-white via-blue-50/30 to-slate-50 p-6 sm:min-h-[420px] sm:p-10">
+          <div className="relative flex min-h-[340px] flex-col justify-between overflow-hidden bg-gradient-to-br from-white via-blue-50/30 to-slate-50 p-6 sm:min-h-[420px] sm:p-10">
+            {/* Subtle Anti-Leak Diagonal Student Watermark */}
+            {studentWatermark && (
+              <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center overflow-hidden">
+                <span className="-rotate-12 whitespace-nowrap font-mono text-base font-extrabold tracking-widest text-[#004389]/[0.06] sm:text-2xl">
+                  CTUMP · {studentWatermark} · BẢN QUYỀN BÀI GIẢNG
+                </span>
+              </div>
+            )}
             {/* Subtle Crimson Accent Bar */}
             <div className="absolute left-0 top-0 h-full w-1.5 bg-gradient-to-b from-[#004389] via-[#0B5ED7] to-[#C8102E]" />
 

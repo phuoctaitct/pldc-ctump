@@ -3,9 +3,9 @@ import { db, toPublicUser } from "@/lib/db";
 import {
   buildSessionCookieOptions,
   checkLoginRateLimit,
+  dummyVerifyPassword,
   resetLoginRateLimit,
   signSessionToken,
-  STUDENT_EMAIL_SUFFIX,
   verifyPassword,
 } from "@/lib/security";
 
@@ -37,10 +37,10 @@ export async function POST(request: Request) {
     const user = await db.findUserByEmail(rawEmail);
 
     if (!user) {
+      // Constant-time dummy scrypt hash to prevent timing-based email/role enumeration
+      dummyVerifyPassword(password);
       return NextResponse.json(
-        {
-          error: `Tài khoản chưa có trong danh sách lớp học phần. Sinh viên sử dụng email MSSV + ${STUDENT_EMAIL_SUFFIX} do trường cấp.`,
-        },
+        { error: "Email hoặc mật khẩu không chính xác." },
         { status: 401 }
       );
     }

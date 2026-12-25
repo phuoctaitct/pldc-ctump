@@ -528,11 +528,13 @@ export function StudentPortal({
                     questions={lessonDetail.questions}
                     initialAttempts={lessonDetail.myAttempts}
                     initialProgress={lessonDetail.myProgress}
+                    studentWatermark={`${user.studentCode} · ${user.fullName} · ${user.className}`}
                     onProgressUpdated={() => void fetchLessons()}
                   />
                 ) : (
                   <PptxLessonViewer
                     lesson={lessonDetail.lesson}
+                    studentWatermark={`${user.studentCode} · ${user.fullName} · ${user.className}`}
                     questions={lessonDetail.questions}
                     initialAttempts={lessonDetail.myAttempts}
                     initialProgress={lessonDetail.myProgress}

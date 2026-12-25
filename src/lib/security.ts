@@ -10,11 +10,123 @@ function getAuthSecret(): string {
   if (process.env.AUTH_SECRET && process.env.AUTH_SECRET.length >= 16) {
     return process.env.AUTH_SECRET;
   }
-  // Stable development fallback derived from workspace-unique key
+  // Stable deterministic fallback derived from app-specific secret
   return crypto
     .createHash("sha256")
     .update("ctump-law-basic-thuong-ton-phap-luat-vung-vang-y-duc-2026")
     .digest("hex");
+}
+
+let cachedEncryptionKey: Buffer | null = null;
+
+/**
+ * 32-byte AES-256-GCM master key derived deterministically from DATA_ENCRYPTION_KEY / AUTH_SECRET
+ * so encrypted database rows decrypt reliably across Vercel serverless cold starts.
+ */
+function getDataEncryptionKey(): Buffer {
+  if (cachedEncryptionKey) return cachedEncryptionKey;
+  const seed =
+    (process.env.DATA_ENCRYPTION_KEY && process.env.DATA_ENCRYPTION_KEY.length >= 16
+      ? process.env.DATA_ENCRYPTION_KEY
+      : getAuthSecret()) + "::ctump-aes256-gcm-v1";
+  cachedEncryptionKey = crypto.createHash("sha256").update(seed).digest();
+  return cachedEncryptionKey;
+}
+
+export const ENC_PREFIX = "enc:v1:";
+
+export function isEncryptedField(value: unknown): value is string {
+  return typeof value === "string" && value.startsWith(ENC_PREFIX);
+}
+
+/**
+ * Authenticated AES-256-GCM encryption for sensitive database fields (PII, lessons, links, chat, Q&A).
+ */
+export function encryptField(plaintext: string | null | undefined): string {
+  if (plaintext === null || plaintext === undefined) return "";
+  const str = String(plaintext);
+  if (!str) return "";
+  if (str.startsWith(ENC_PREFIX)) return str;
+  const key = getDataEncryptionKey();
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv("aes-256-gcm", key, iv);
+  const encrypted = Buffer.concat([cipher.update(str, "utf8"), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `${ENC_PREFIX}${iv.toString("hex")}:${tag.toString("hex")}:${encrypted.toString("hex")}`;
+}
+
+/**
+ * Decrypt AES-256-GCM field; transparently returns legacy plaintext if not yet migrated.
+ */
+export function decryptField(value: string | null | undefined): string {
+  if (value === null || value === undefined) return "";
+  const str = String(value);
+  if (!str.startsWith(ENC_PREFIX)) return str;
+  try {
+    const body = str.slice(ENC_PREFIX.length);
+    const [ivHex, tagHex, dataHex] = body.split(":");
+    if (!ivHex || !tagHex || !dataHex) return str;
+    const key = getDataEncryptionKey();
+    const decipher = crypto.createDecipheriv("aes-256-gcm", key, Buffer.from(ivHex, "hex"));
+    decipher.setAuthTag(Buffer.from(tagHex, "hex"));
+    const decrypted = Buffer.concat([
+      decipher.update(Buffer.from(dataHex, "hex")),
+      decipher.final(),
+    ]);
+    return decrypted.toString("utf8");
+  } catch {
+    return "";
+  }
+}
+
+export function encryptJson<T>(data: T): { __enc: string } {
+  return { __enc: encryptField(JSON.stringify(data)) };
+}
+
+export function decryptJson<T>(raw: unknown, fallback: T): T {
+  try {
+    if (raw && typeof raw === "object" && !Array.isArray(raw) && "__enc" in (raw as Record<string, unknown>)) {
+      const encStr = (raw as Record<string, unknown>).__enc;
+      if (typeof encStr === "string") {
+        const plain = decryptField(encStr);
+        return plain ? (JSON.parse(plain) as T) : fallback;
+      }
+    }
+    if (typeof raw === "string") {
+      const plain = raw.startsWith(ENC_PREFIX) ? decryptField(raw) : raw;
+      return plain ? (JSON.parse(plain) as T) : fallback;
+    }
+    if (raw !== undefined && raw !== null) {
+      return raw as T;
+    }
+    return fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+/**
+ * Mask student code for other students (e.g. 2453110058 -> 2453***058) to prevent PII scraping.
+ */
+export function maskStudentCode(code: string): string {
+  const s = String(code || "").trim();
+  if (s.length <= 4) return "****";
+  return `${s.slice(0, 4)}***${s.slice(-3)}`;
+}
+
+/**
+ * Constant-time dummy scrypt hash check to prevent timing-based email enumeration attacks.
+ */
+export function dummyVerifyPassword(plainPassword: string): void {
+  try {
+    crypto.scryptSync(plainPassword || "dummy", "00112233445566778899aabbccddeeff", 64, {
+      N: 16384,
+      r: 8,
+      p: 1,
+    });
+  } catch {
+    // ignore
+  }
 }
 
 /**
@@ -143,7 +255,7 @@ export function buildSessionCookieOptions(maxAgeSeconds = 60 * 60 * 24) {
   return {
     name: SESSION_COOKIE_NAME,
     httpOnly: true,
-    sameSite: "lax" as const,
+    sameSite: "strict" as const,
     secure: process.env.NODE_ENV === "production",
     path: "/",
     maxAge: maxAgeSeconds,

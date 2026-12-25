@@ -52,12 +52,25 @@ export async function GET(request: Request) {
         : myProgress.find((p) => p.lessonId === lesson.id) || null;
 
       // Strip raw binary pptxFileData from list payloads to keep API ultra-fast
-      const { pptxFileData: _omitBinary, ...lightLesson } = lesson;
+      // For students: ALSO strip youtubeUrl, youtubeId, pptxFileName, createdBy to prevent link/author leaking!
+      const {
+        pptxFileData: _omitBinary,
+        youtubeUrl: _omitYtUrl,
+        youtubeId: _omitYtId,
+        pptxFileName: _omitPptxName,
+        createdBy: _omitCreator,
+        ...studentSafeLesson
+      } = lesson;
       void _omitBinary;
+      void _omitYtUrl;
+      void _omitYtId;
+      void _omitPptxName;
+      void _omitCreator;
 
       return {
-        ...lightLesson,
-        hasPptxDownload: Boolean(lesson.pptxFileData),
+        ...(isLecturer
+          ? { ...lesson, pptxFileData: undefined, hasPptxDownload: Boolean(lesson.pptxFileData) }
+          : { ...studentSafeLesson, hasPptxDownload: false }),
         slideCount: lesson.slides?.length || 0,
         questionCount: qs.length,
         myProgress: progress,

@@ -33,11 +33,16 @@ export async function GET(
     }
 
     const questions = await db.listQuestionsByLesson(id);
-    const { pptxFileData, ...safeLesson } = lesson;
+    const { pptxFileData, youtubeUrl: _omitYtUrl, createdBy: _omitCreator, pptxFileName: _omitPptxName, ...studentSafeLesson } = lesson;
+    void _omitYtUrl;
+    void _omitCreator;
+    void _omitPptxName;
 
     if (user.role === "lecturer") {
+      const { pptxFileData: _bin, ...lecturerLesson } = lesson;
+      void _bin;
       return NextResponse.json({
-        lesson: { ...safeLesson, hasPptxDownload: Boolean(pptxFileData) },
+        lesson: { ...lecturerLesson, hasPptxDownload: Boolean(pptxFileData) },
         questions,
       });
     }
@@ -63,7 +68,7 @@ export async function GET(
     });
 
     return NextResponse.json({
-      lesson: { ...safeLesson, hasPptxDownload: Boolean(pptxFileData) },
+      lesson: { ...studentSafeLesson, hasPptxDownload: false },
       questions: sanitizedQuestions,
       myAttempts,
       myProgress,
