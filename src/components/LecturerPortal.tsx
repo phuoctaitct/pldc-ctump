@@ -125,6 +125,7 @@ export function LecturerPortal({
   const [editingScheduleLesson, setEditingScheduleLesson] = useState<{
     id: string;
     title: string;
+    chapter: string;
     targetClass: string;
     availableFrom: string;
     availableUntil: string;
@@ -139,6 +140,8 @@ export function LecturerPortal({
   // Create Lesson Form (PPTX & YouTube)
   const [formTitle, setFormTitle] = useState("");
   const [formChapter, setFormChapter] = useState("Chương 1: Đại cương Nhà nước & Pháp luật");
+  const [formCustomChapterMode, setFormCustomChapterMode] = useState(false);
+  const [formLessonNumber, setFormLessonNumber] = useState<number>(2);
   const [formDescription, setFormDescription] = useState("");
   const [formYoutubeUrl, setFormYoutubeUrl] = useState("");
   const [formPptxFile, setFormPptxFile] = useState<File | null>(null);
@@ -354,6 +357,63 @@ export function LecturerPortal({
     });
   }, [attendanceRows, studentSearch, classFilter, onlyPenalized]);
 
+  const allChapterOptions = useMemo(() => {
+    const defaults = [
+      "Chương 1: Đại cương Nhà nước & Pháp luật",
+      "Chương 2: Pháp luật Y tế & Hành nghề",
+      "Chương 3: Vi phạm pháp luật & Trách nhiệm pháp lý",
+      "Chương 4: Pháp luật về Phòng chống tham nhũng",
+    ];
+    return Array.from(new Set([...defaults, ...chapters])).sort((a, b) =>
+      a.localeCompare(b, "vi", { numeric: true })
+    );
+  }, [chapters]);
+
+  const groupedLessonsByChapter = useMemo(() => {
+    const map = new Map<string, typeof lessons>();
+    if (lessonChapterFilter !== "all" && !map.has(lessonChapterFilter)) {
+      map.set(lessonChapterFilter, []);
+    }
+    for (const l of lessons) {
+      const ch = l.chapter || "Khác";
+      const arr = map.get(ch) || [];
+      arr.push(l);
+      map.set(ch, arr);
+    }
+    return Array.from(map.entries()).sort(([a], [b]) =>
+      a.localeCompare(b, "vi", { numeric: true })
+    );
+  }, [lessons, lessonChapterFilter]);
+
+  const openAddLessonForChapter = (
+    type: "pptx" | "youtube",
+    preferredChapter?: string
+  ) => {
+    const chosenChapter =
+      preferredChapter ||
+      (lessonChapterFilter !== "all" ? lessonChapterFilter : allChapterOptions[0]);
+    const sameChapterCount = lessons.filter(
+      (l) => l.chapter === chosenChapter && l.type === type
+    ).length;
+    const nextNum = sameChapterCount + 1;
+    const prefix = type === "pptx" ? `Bài ${nextNum}: ` : `Video ${nextNum}: `;
+    resetLessonForm(type === "pptx" ? 4 : 5);
+    setFormChapter(chosenChapter);
+    setFormCustomChapterMode(false);
+    setFormLessonNumber(nextNum);
+    setFormTitle(prefix);
+    setActiveView(type === "pptx" ? "upload_pptx" : "upload_youtube");
+  };
+
+  const applyLessonNumberPrefix = (num: number, type: "pptx" | "youtube") => {
+    setFormLessonNumber(num);
+    const label = type === "pptx" ? `Bài ${num}` : `Video ${num}`;
+    const cleaned = formTitle
+      .replace(/^(?:Bài|Video)\s*\d+\s*[:\-_.]?\s*/i, "")
+      .trim();
+    setFormTitle(cleaned ? `${label}: ${cleaned}` : `${label}: `);
+  };
+
   const resetLessonForm = (count = 4) => {
     setFormTitle("");
     setFormDescription("");
@@ -361,6 +421,7 @@ export function LecturerPortal({
     setFormPptxFile(null);
     setFormAvailableFrom("");
     setFormAvailableUntil("");
+    setFormCustomChapterMode(false);
     setLessonFeedback(null);
     setDraftQuestions(
       Array.from({ length: count }, (_, i) => createEmptyQuestion(i, formDefaultTimeout))
@@ -473,6 +534,8 @@ export function LecturerPortal({
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          title: editingScheduleLesson.title,
+          chapter: editingScheduleLesson.chapter,
           targetClass: editingScheduleLesson.targetClass,
           availableFrom: editingScheduleLesson.availableFrom
             ? new Date(editingScheduleLesson.availableFrom).toISOString()
@@ -831,20 +894,14 @@ export function LecturerPortal({
           label: "Upload Bài giảng PPTX + Câu hỏi",
           description: "Tải lên file .pptx tự trích xuất slide & bộ câu hỏi chuyên cần",
           icon: <Upload className="h-4 w-4" />,
-          onSelect: () => {
-            resetLessonForm(4);
-            setActiveView("upload_pptx");
-          },
+          onSelect: () => openAddLessonForChapter("pptx"),
         },
         {
           id: "upload_youtube",
           label: "Thêm Video YouTube (Dừng 5–10s)",
           description: "Dán link YouTube & cài đặt 4–5 câu hỏi dừng đúng giây",
           icon: <Video className="h-4 w-4" />,
-          onSelect: () => {
-            resetLessonForm(5);
-            setActiveView("upload_youtube");
-          },
+          onSelect: () => openAddLessonForChapter("youtube"),
         },
       ],
     },
@@ -1075,7 +1132,7 @@ export function LecturerPortal({
                   className="input-field w-auto"
                 >
                   <option value="all">Tất cả chương</option>
-                  {chapters.map((ch) => (
+                  {allChapterOptions.map((ch) => (
                     <option key={ch} value={ch}>
                       {ch}
                     </option>
@@ -1083,10 +1140,7 @@ export function LecturerPortal({
                 </select>
                 <button
                   type="button"
-                  onClick={() => {
-                    resetLessonForm(4);
-                    setActiveView("upload_pptx");
-                  }}
+                  onClick={() => openAddLessonForChapter("pptx")}
                   className="btn-primary py-2 text-xs"
                 >
                   <Upload className="h-4 w-4" />
@@ -1094,10 +1148,7 @@ export function LecturerPortal({
                 </button>
                 <button
                   type="button"
-                  onClick={() => {
-                    resetLessonForm(5);
-                    setActiveView("upload_youtube");
-                  }}
+                  onClick={() => openAddLessonForChapter("youtube")}
                   className="btn-crimson py-2 text-xs"
                 >
                   <Video className="h-4 w-4" />
@@ -1106,128 +1157,176 @@ export function LecturerPortal({
               </div>
             </div>
 
-            <div className="grid gap-4 md:grid-cols-2">
-              {lessons.map((l) => (
-                <div key={l.id} className="card-surface p-5">
-                  <div className="flex items-start justify-between gap-3">
-                    <div>
-                      <span
-                        className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-bold ${
-                          l.type === "youtube"
-                            ? "bg-red-50 text-[#C8102E]"
-                            : "bg-blue-50 text-[#004389]"
-                        }`}
-                      >
-                        {l.type === "youtube" ? (
-                          <PlayCircle className="h-3.5 w-3.5" />
-                        ) : (
-                          <FileText className="h-3.5 w-3.5" />
-                        )}
-                        {l.type === "youtube" ? "Video YouTube" : "Bài giảng PPTX"}
+            {/* LESSONS GROUPED BY CHAPTER WITH 1-CLICK "+ THÊM BÀI GIẢNG" & "+ THÊM VIDEO" PER CHAPTER */}
+            <div className="space-y-6">
+              {groupedLessonsByChapter.map(([chapterName, chapterLessons]) => (
+                <div key={chapterName} className="space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[#004389]/20 bg-gradient-to-r from-[#004389]/10 via-blue-50/70 to-white px-4 py-3">
+                    <div className="flex items-center gap-2">
+                      <BookOpen className="h-4 w-4 text-[#004389]" />
+                      <h3 className="text-sm font-extrabold text-[#004389] sm:text-base">
+                        {chapterName}
+                      </h3>
+                      <span className="rounded-full bg-white px-2.5 py-0.5 text-xs font-extrabold text-[#004389] ring-1 ring-[#004389]/20">
+                        {chapterLessons.length} học liệu
                       </span>
-                      <span className="ml-1.5 inline-flex items-center gap-1 rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-bold text-slate-700">
-                        <Lock className="h-3 w-3 text-[#004389]" />
-                        {l.targetClass && l.targetClass !== "all"
-                          ? `Riêng lớp ${l.targetClass}`
-                          : "Tất cả lớp"}
-                      </span>
-                      <p className="mt-2 text-xs font-semibold text-slate-400">{l.chapter}</p>
-                      <h3 className="mt-0.5 text-base font-extrabold text-[#004389]">{l.title}</h3>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => handleDeleteLesson(l.id, l.title)}
-                      title="Xóa bài giảng"
-                      className="rounded-lg p-2 text-slate-400 transition hover:bg-red-50 hover:text-[#C8102E]"
-                    >
-                      <Trash2 className="h-4 w-4" />
-                    </button>
-                  </div>
-                  <p className="mt-2 line-clamp-2 text-xs text-slate-600">{l.description}</p>
-                  <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-slate-100 pt-3 text-xs font-semibold text-slate-600">
-                    <span className="rounded-lg bg-slate-100 px-2.5 py-1">
-                      {l.questionCount} câu hỏi
-                    </span>
-                    <span className="rounded-lg bg-slate-100 px-2.5 py-1">
-                      Dừng {l.defaultTimeoutSeconds}s/câu
-                    </span>
-                    <span className="rounded-lg bg-blue-50 px-2.5 py-1 text-[#004389]">
-                      Tối đa {l.attendancePoints}đ
-                    </span>
-                    <span className="rounded-lg bg-red-50 px-2.5 py-1 text-[#C8102E]">
-                      Trừ -{l.penaltyPoints}đ nếu bỏ lỡ
-                    </span>
-                    {l.type === "pptx" && (
-                      <span className="rounded-lg bg-slate-100 px-2.5 py-1">
-                        {l.slideCount} slides
-                      </span>
-                    )}
-                  </div>
-
-                  {/* Schedule Deadline & Unstudied Student Quick Actions */}
-                  <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-100 bg-slate-50/90 px-3 py-2 text-xs">
-                    <div className="flex flex-wrap items-center gap-2 text-slate-600">
-                      <CalendarClock className="h-3.5 w-3.5 text-[#004389]" />
-                      {l.availableFrom || l.availableUntil ? (
-                        <span>
-                          {l.availableFrom
-                            ? `Mở: ${new Date(l.availableFrom).toLocaleString("vi-VN", { hour: "2-digit", minute: "2-digit", day: "2-digit", month: "2-digit" })}`
-                            : "Mở ngay"}
-                          {l.availableUntil
-                            ? ` → Hạn: ${new Date(l.availableUntil).toLocaleString("vi-VN", { hour: "2-digit", minute: "2-digit", day: "2-digit", month: "2-digit" })}`
-                            : ""}
-                        </span>
-                      ) : (
-                        <span className="text-slate-400">Chưa giới hạn thời gian</span>
-                      )}
-                      {l.scheduleStatus === "expired" && (
-                        <span className="rounded bg-red-100 px-1.5 py-0.5 text-[10px] font-extrabold text-[#C8102E]">
-                          Hết hạn
-                        </span>
-                      )}
-                      {l.scheduleStatus === "upcoming" && (
-                        <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-extrabold text-amber-800">
-                          Sắp mở
-                        </span>
-                      )}
-                    </div>
-
                     <div className="flex flex-wrap items-center gap-1.5">
                       <button
                         type="button"
-                        onClick={() => {
-                          setScheduleErr(null);
-                          setEditingScheduleLesson({
-                            id: l.id,
-                            title: l.title,
-                            targetClass: l.targetClass || "all",
-                            availableFrom: toDatetimeLocalInput(l.availableFrom),
-                            availableUntil: toDatetimeLocalInput(l.availableUntil),
-                          });
-                        }}
-                        className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-bold text-[#004389] hover:bg-blue-50"
+                        onClick={() => openAddLessonForChapter("pptx", chapterName)}
+                        className="inline-flex items-center gap-1 rounded-xl bg-[#004389] px-3 py-1.5 text-xs font-bold text-white shadow-sm transition hover:bg-[#00336E]"
                       >
-                        <CalendarClock className="h-3.5 w-3.5" />
-                        Cài thời hạn
+                        <Plus className="h-3.5 w-3.5" />
+                        Thêm Bài giảng PPTX
                       </button>
                       <button
                         type="button"
-                        onClick={() => {
-                          setUnstudiedInitialLessonId(l.id);
-                          setActiveView("unstudied_reminders");
-                        }}
-                        className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-extrabold ${
-                          (l.unstudiedStats?.unstudiedCount || 0) > 0
-                            ? "bg-red-50 text-[#C8102E] ring-1 ring-red-200 hover:bg-[#C8102E] hover:text-white"
-                            : "bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200"
-                        }`}
+                        onClick={() => openAddLessonForChapter("youtube", chapterName)}
+                        className="inline-flex items-center gap-1 rounded-xl bg-[#C8102E] px-3 py-1.5 text-xs font-bold text-white shadow-sm transition hover:bg-red-700"
                       >
-                        <Mail className="h-3.5 w-3.5" />
-                        Chưa học: {l.unstudiedStats?.unstudiedCount ?? 0}/
-                        {l.unstudiedStats?.totalEligible ?? 0} SV
+                        <Plus className="h-3.5 w-3.5" />
+                        Thêm Video YouTube
                       </button>
                     </div>
                   </div>
+
+                  {chapterLessons.length === 0 ? (
+                    <div className="card-surface p-6 text-center text-xs font-semibold text-slate-500">
+                      Chưa có bài giảng hay video nào trong <strong>{chapterName}</strong>. Nhấn nút{" "}
+                      <strong>+ Thêm Bài giảng PPTX</strong> hoặc{" "}
+                      <strong>+ Thêm Video YouTube</strong> ở thanh trên để thêm ngay!
+                    </div>
+                  ) : (
+                    <div className="grid gap-4 md:grid-cols-2">
+                      {chapterLessons.map((l) => (
+                        <div key={l.id} className="card-surface p-5">
+                          <div className="flex items-start justify-between gap-3">
+                            <div>
+                              <span
+                                className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-bold ${
+                                  l.type === "youtube"
+                                    ? "bg-red-50 text-[#C8102E]"
+                                    : "bg-blue-50 text-[#004389]"
+                                }`}
+                              >
+                                {l.type === "youtube" ? (
+                                  <PlayCircle className="h-3.5 w-3.5" />
+                                ) : (
+                                  <FileText className="h-3.5 w-3.5" />
+                                )}
+                                {l.type === "youtube" ? "Video YouTube" : "Bài giảng PPTX"}
+                              </span>
+                              <span className="ml-1.5 inline-flex items-center gap-1 rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-bold text-slate-700">
+                                <Lock className="h-3 w-3 text-[#004389]" />
+                                {l.targetClass && l.targetClass !== "all"
+                                  ? `Riêng lớp ${l.targetClass}`
+                                  : "Tất cả lớp"}
+                              </span>
+                              <p className="mt-2 text-xs font-semibold text-slate-400">{l.chapter}</p>
+                              <h3 className="mt-0.5 text-base font-extrabold text-[#004389]">
+                                {l.title}
+                              </h3>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteLesson(l.id, l.title)}
+                              title="Xóa bài giảng"
+                              className="rounded-lg p-2 text-slate-400 transition hover:bg-red-50 hover:text-[#C8102E]"
+                            >
+                              <Trash2 className="h-4 w-4" />
+                            </button>
+                          </div>
+                          <p className="mt-2 line-clamp-2 text-xs text-slate-600">{l.description}</p>
+                          <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-slate-100 pt-3 text-xs font-semibold text-slate-600">
+                            <span className="rounded-lg bg-slate-100 px-2.5 py-1">
+                              {l.questionCount} câu hỏi
+                            </span>
+                            <span className="rounded-lg bg-slate-100 px-2.5 py-1">
+                              Dừng {l.defaultTimeoutSeconds}s/câu
+                            </span>
+                            <span className="rounded-lg bg-blue-50 px-2.5 py-1 text-[#004389]">
+                              Tối đa {l.attendancePoints}đ
+                            </span>
+                            <span className="rounded-lg bg-red-50 px-2.5 py-1 text-[#C8102E]">
+                              Trừ -{l.penaltyPoints}đ nếu bỏ lỡ
+                            </span>
+                            {l.type === "pptx" && (
+                              <span className="rounded-lg bg-slate-100 px-2.5 py-1">
+                                {l.slideCount} slides
+                              </span>
+                            )}
+                          </div>
+
+                          {/* Schedule Deadline & Unstudied Student Quick Actions */}
+                          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-100 bg-slate-50/90 px-3 py-2 text-xs">
+                            <div className="flex flex-wrap items-center gap-2 text-slate-600">
+                              <CalendarClock className="h-3.5 w-3.5 text-[#004389]" />
+                              {l.availableFrom || l.availableUntil ? (
+                                <span>
+                                  {l.availableFrom
+                                    ? `Mở: ${new Date(l.availableFrom).toLocaleString("vi-VN", { hour: "2-digit", minute: "2-digit", day: "2-digit", month: "2-digit" })}`
+                                    : "Mở ngay"}
+                                  {l.availableUntil
+                                    ? ` → Hạn: ${new Date(l.availableUntil).toLocaleString("vi-VN", { hour: "2-digit", minute: "2-digit", day: "2-digit", month: "2-digit" })}`
+                                    : ""}
+                                </span>
+                              ) : (
+                                <span className="text-slate-400">Chưa giới hạn thời gian</span>
+                              )}
+                              {l.scheduleStatus === "expired" && (
+                                <span className="rounded bg-red-100 px-1.5 py-0.5 text-[10px] font-extrabold text-[#C8102E]">
+                                  Hết hạn
+                                </span>
+                              )}
+                              {l.scheduleStatus === "upcoming" && (
+                                <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-extrabold text-amber-800">
+                                  Sắp mở
+                                </span>
+                              )}
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setScheduleErr(null);
+                                  setEditingScheduleLesson({
+                                    id: l.id,
+                                    title: l.title,
+                                    chapter: l.chapter,
+                                    targetClass: l.targetClass || "all",
+                                    availableFrom: toDatetimeLocalInput(l.availableFrom),
+                                    availableUntil: toDatetimeLocalInput(l.availableUntil),
+                                  });
+                                }}
+                                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-bold text-[#004389] hover:bg-blue-50"
+                              >
+                                <Pencil className="h-3.5 w-3.5" />
+                                Sửa bài / Thời hạn
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setUnstudiedInitialLessonId(l.id);
+                                  setActiveView("unstudied_reminders");
+                                }}
+                                className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-extrabold ${
+                                  (l.unstudiedStats?.unstudiedCount || 0) > 0
+                                    ? "bg-red-50 text-[#C8102E] ring-1 ring-red-200 hover:bg-[#C8102E] hover:text-white"
+                                    : "bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200"
+                                }`}
+                              >
+                                <Mail className="h-3.5 w-3.5" />
+                                Chưa học: {l.unstudiedStats?.unstudiedCount ?? 0}/
+                                {l.unstudiedStats?.totalEligible ?? 0} SV
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
               ))}
             </div>
@@ -1241,8 +1340,8 @@ export function LecturerPortal({
                 >
                   <div className="flex items-center justify-between border-b border-slate-100 pb-3">
                     <h4 className="flex items-center gap-2 text-base font-extrabold text-[#004389]">
-                      <CalendarClock className="h-4 w-4 text-[#C8102E]" />
-                      Cài đặt Thời hạn học &amp; Phạm vi lớp
+                      <Pencil className="h-4 w-4 text-[#C8102E]" />
+                      Chỉnh sửa Bài giảng, Chương &amp; Thời hạn
                     </h4>
                     <button
                       type="button"
@@ -1253,11 +1352,47 @@ export function LecturerPortal({
                     </button>
                   </div>
 
-                  <p className="mt-3 text-xs font-bold text-slate-700">
-                    Bài học: <span className="text-[#004389]">{editingScheduleLesson.title}</span>
-                  </p>
-
                   <div className="mt-4 space-y-3">
+                    <div>
+                      <label className="mb-1 block text-xs font-bold text-slate-600">
+                        Tiêu đề bài giảng / video *
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        value={editingScheduleLesson.title}
+                        onChange={(e) =>
+                          setEditingScheduleLesson({
+                            ...editingScheduleLesson,
+                            title: e.target.value,
+                          })
+                        }
+                        className="input-field text-xs font-bold"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-xs font-bold text-slate-600">
+                        Thuộc Chương / Chủ đề *
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        list="ctump-chapters-datalist"
+                        value={editingScheduleLesson.chapter}
+                        onChange={(e) =>
+                          setEditingScheduleLesson({
+                            ...editingScheduleLesson,
+                            chapter: e.target.value,
+                          })
+                        }
+                        className="input-field text-xs"
+                      />
+                      <datalist id="ctump-chapters-datalist">
+                        {allChapterOptions.map((ch) => (
+                          <option key={ch} value={ch} />
+                        ))}
+                      </datalist>
+                    </div>
                     <div>
                       <label className="mb-1 block text-xs font-bold text-slate-600">
                         Thời hạn bắt đầu (để trống nếu mở ngay)
@@ -1378,7 +1513,47 @@ export function LecturerPortal({
               <div className="mt-5 grid gap-4 md:grid-cols-2">
                 <div>
                   <label className="mb-1 block text-xs font-bold text-slate-600">
-                    Tiêu đề bài giảng *
+                    Chọn Chương / Chủ đề *
+                  </label>
+                  <select
+                    value={formCustomChapterMode ? "__new__" : formChapter}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      if (val === "__new__") {
+                        setFormCustomChapterMode(true);
+                        setFormChapter("");
+                      } else {
+                        setFormCustomChapterMode(false);
+                        setFormChapter(val);
+                      }
+                    }}
+                    className="input-field font-bold text-[#004389]"
+                  >
+                    {allChapterOptions.map((ch) => (
+                      <option key={ch} value={ch}>
+                        {ch}
+                      </option>
+                    ))}
+                    <option value="__new__">+ Tạo Chương mới (Chương 5, Chương 6...)</option>
+                  </select>
+                  {formCustomChapterMode && (
+                    <input
+                      type="text"
+                      required
+                      value={formChapter}
+                      onChange={(e) => setFormChapter(e.target.value)}
+                      placeholder="Nhập tên Chương mới (VD: Chương 5: Pháp luật Lao động & BHYT)"
+                      className="input-field mt-2 text-xs"
+                    />
+                  )}
+                </div>
+
+                <div>
+                  <label className="mb-1 flex items-center justify-between text-xs font-bold text-slate-600">
+                    <span>Tiêu đề {activeView === "upload_pptx" ? "bài giảng" : "video"} *</span>
+                    <span className="text-[11px] font-semibold text-[#004389]">
+                      Chọn nhanh số bài:
+                    </span>
                   </label>
                   <input
                     type="text"
@@ -1387,22 +1562,32 @@ export function LecturerPortal({
                     onChange={(e) => setFormTitle(e.target.value)}
                     placeholder={
                       activeView === "upload_pptx"
-                        ? "Ví dụ: Bài 3: Luật Dược và Quy định kê đơn"
-                        : "Ví dụ: Video 3: Quyền và nghĩa vụ người bệnh"
+                        ? "Ví dụ: Bài 2: Bộ máy Nhà nước CHXHCN Việt Nam"
+                        : "Ví dụ: Video 3: Pháp luật về Phòng chống tham nhũng"
                     }
                     className="input-field"
                   />
-                </div>
-                <div>
-                  <label className="mb-1 block text-xs font-bold text-slate-600">
-                    Chương / Chủ đề
-                  </label>
-                  <input
-                    type="text"
-                    value={formChapter}
-                    onChange={(e) => setFormChapter(e.target.value)}
-                    className="input-field"
-                  />
+                  <div className="mt-1.5 flex flex-wrap gap-1">
+                    {[1, 2, 3, 4, 5, 6].map((num) => (
+                      <button
+                        key={num}
+                        type="button"
+                        onClick={() =>
+                          applyLessonNumberPrefix(
+                            num,
+                            activeView === "upload_pptx" ? "pptx" : "youtube"
+                          )
+                        }
+                        className={`rounded-md px-2 py-0.5 text-[11px] font-bold transition ${
+                          formLessonNumber === num
+                            ? "bg-[#004389] text-white"
+                            : "bg-slate-100 text-slate-600 hover:bg-blue-50 hover:text-[#004389]"
+                        }`}
+                      >
+                        {activeView === "upload_pptx" ? `Bài ${num}` : `Video ${num}`}
+                      </button>
+                    ))}
+                  </div>
                 </div>
                 <div>
                   <label className="mb-1 block text-xs font-bold text-slate-600">

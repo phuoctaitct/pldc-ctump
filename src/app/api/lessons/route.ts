@@ -45,7 +45,9 @@ export async function GET(request: Request) {
       ? []
       : await db.listStudentProgress(currentUser.id);
 
-    const chapters = Array.from(new Set(lessons.map((l) => l.chapter).filter(Boolean)));
+    const chapters = Array.from(new Set(lessons.map((l) => l.chapter).filter(Boolean))).sort(
+      (a, b) => a.localeCompare(b, "vi", { numeric: true })
+    );
 
     const enriched = lessons.map((lesson) => {
       const qs = allQuestions.filter((q) => q.lessonId === lesson.id);
@@ -100,19 +102,25 @@ export async function GET(request: Request) {
       };
     });
 
-    const filtered = enriched.filter((item) => {
-      if (typeFilter !== "all" && item.type !== typeFilter) return false;
-      if (chapterFilter !== "all" && item.chapter !== chapterFilter) return false;
-      if (search) {
-        const hay = `${item.title} ${item.chapter} ${item.description}`.toLowerCase();
-        if (!hay.includes(search)) return false;
-      }
-      if (!isLecturer && statusFilter !== "all") {
-        const st = item.myProgress?.status || "not_started";
-        if (st !== statusFilter) return false;
-      }
-      return true;
-    });
+    const filtered = enriched
+      .filter((item) => {
+        if (typeFilter !== "all" && item.type !== typeFilter) return false;
+        if (chapterFilter !== "all" && item.chapter !== chapterFilter) return false;
+        if (search) {
+          const hay = `${item.title} ${item.chapter} ${item.description}`.toLowerCase();
+          if (!hay.includes(search)) return false;
+        }
+        if (!isLecturer && statusFilter !== "all") {
+          const st = item.myProgress?.status || "not_started";
+          if (st !== statusFilter) return false;
+        }
+        return true;
+      })
+      .sort(
+        (a, b) =>
+          (a.chapter || "").localeCompare(b.chapter || "", "vi", { numeric: true }) ||
+          (a.title || "").localeCompare(b.title || "", "vi", { numeric: true })
+      );
 
     return NextResponse.json({
       lessons: filtered,
