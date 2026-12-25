@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { db, generateId } from "@/lib/db";
+import { db, generateId, isAllowedForClass } from "@/lib/db";
 import { getSessionFromCookies } from "@/lib/security";
 
 export async function POST(
@@ -20,6 +20,12 @@ export async function POST(
     const game = await db.getGameById(id);
     if (!game || game.status !== "active") {
       return NextResponse.json({ error: "Phòng trò chơi không tồn tại hoặc đã kết thúc." }, { status: 404 });
+    }
+    if (!isAllowedForClass(game.targetClass, student.className)) {
+      return NextResponse.json(
+        { error: "Phòng trò chơi này chỉ dành cho lớp học khác." },
+        { status: 403 }
+      );
     }
 
     const body = await request.json();

@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { db, generateId } from "@/lib/db";
+import { db, generateId, isAllowedForClass } from "@/lib/db";
 import { getSessionFromCookies } from "@/lib/security";
 import type { ClassroomGame, ClassroomGameMode, GameQuestion } from "@/lib/types";
 
@@ -51,7 +51,11 @@ export async function GET(request: Request) {
     ]);
 
     const visibleGames = games
-      .filter((g) => g.status === "active" || mySubs.some((s) => s.gameId === g.id))
+      .filter(
+        (g) =>
+          isAllowedForClass(g.targetClass, user.className) &&
+          (g.status === "active" || mySubs.some((s) => s.gameId === g.id))
+      )
       .map((g) => {
         const mySub = mySubs.find((s) => s.gameId === g.id) || null;
         return {

@@ -17,32 +17,42 @@ export async function GET(request: Request) {
     await db.touchUserPresence(user.id);
 
     const url = new URL(request.url);
-    let room = (url.searchParams.get("room") || "all").trim();
+    let room = (url.searchParams.get("room") || (user.role === "student" ? user.className : "all")).trim();
 
-    // Enforce room access rules for direct messages (dm:<studentId>)
+    // STRICT MULTI-CLASS ISOLATION:
+    // Students can ONLY ever access their own class room OR their private 1-1 DM with lecturer!
+    // A student can NEVER access "all" (cross-class room) or any other class's room!
     if (room.startsWith("dm:")) {
       const targetStudentId = room.slice(3);
       if (user.role === "student" && targetStudentId !== user.id) {
         room = `dm:${user.id}`;
       }
-    } else if (user.role === "student" && room !== "all" && room !== user.className) {
-      room = user.className || "all";
+    } else if (user.role === "student") {
+      room = user.className;
     }
 
-    const [messages, allOnline, allStudents] = await Promise.all([
-      db.listChatMessages(room, 80),
+    const [messages, allOnline, classrooms, allStudents] = await Promise.all([
+      user.role === "student" && !room.startsWith("dm:")
+        ? db.listChatMessagesForStudentClass(user.className, 80)
+        : db.listChatMessages(room, 80),
       db.listOnlineMembers(75),
+      user.role === "lecturer" ? db.listClassrooms() : Promise.resolve([]),
       user.role === "lecturer" ? db.listStudents() : Promise.resolve([]),
     ]);
 
     const classes =
       user.role === "lecturer"
-        ? Array.from(new Set(allStudents.map((s) => s.className).filter(Boolean))).sort()
+        ? Array.from(
+            new Set([
+              ...classrooms.map((c) => c.name),
+              ...allStudents.map((s) => s.className).filter(Boolean),
+            ])
+          ).sort((a, b) => a.localeCompare(b, "vi"))
         : user.className
           ? [user.className]
           : [];
 
-    // Online members: lecturer sees all online students; students see lecturer + classmates online
+    // Online members: lecturer sees all online students; students ONLY see lecturer + classmates in THEIR OWN class!
     const onlineMembers =
       user.role === "lecturer"
         ? allOnline
@@ -94,14 +104,20 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "Vui lòng nhập nội dung tin nhắn." }, { status: 400 });
     }
 
-    let room = String(body.room || "all").trim();
+    let room = String(body.room || (user.role === "student" ? user.className : "all")).trim();
     if (room.startsWith("dm:")) {
       const targetStudentId = room.slice(3);
       if (user.role === "student" && targetStudentId !== user.id) {
         return NextResponse.json({ error: "Không có quyền nhắn vào hội thoại khác." }, { status: 403 });
       }
-    } else if (user.role === "student" && room !== "all" && room !== user.className) {
-      room = user.className || "all";
+    } else if (user.role === "student") {
+      // Students ALWAYS post strictly into their own class channel — never cross-class "all" or another class
+      if (room !== user.className) {
+        return NextResponse.json(
+          { error: "Bạn chỉ được nhắn tin trong lớp học của mình hoặc nhắn riêng Giảng viên." },
+          { status: 403 }
+        );
+      }
     }
 
     const created = await db.createChatMessage({

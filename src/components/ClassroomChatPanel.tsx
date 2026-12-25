@@ -23,7 +23,7 @@ export function ClassroomChatPanel({
   user,
   onOnlineCountChange,
 }: ClassroomChatPanelProps) {
-  const defaultRoom = user.role === "lecturer" ? "all" : user.className || "all";
+  const defaultRoom = user.role === "lecturer" ? "all" : user.className;
   const [activeRoom, setActiveRoom] = useState<string>(defaultRoom);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [onlineMembers, setOnlineMembers] = useState<OnlineMember[]>([]);
@@ -99,7 +99,7 @@ export function ClassroomChatPanel({
   const pinnedMessages = useMemo(() => messages.filter((m) => m.pinned), [messages]);
 
   const activeRoomLabel = (() => {
-    if (activeRoom === "all") return "Kênh chung Toàn khóa (KTYS K50 · PHCN K52 · TL K52)";
+    if (activeRoom === "all") return "Thông báo chung Toàn khóa (Chỉ Giảng viên gửi tới mọi lớp)";
     if (activeRoom.startsWith("dm:")) {
       const sid = activeRoom.slice(3);
       if (user.role === "student") return "Nhắn tin riêng với Giảng viên";
@@ -108,7 +108,7 @@ export function ClassroomChatPanel({
         ? `Nhắn riêng: ${member.fullName} (${member.studentCode})`
         : "Hội thoại riêng 1-1 với Sinh viên";
     }
-    return `Kênh lớp ${activeRoom}`;
+    return `Kênh riêng lớp ${activeRoom}`;
   })();
 
   return (
@@ -123,18 +123,20 @@ export function ClassroomChatPanel({
           </h3>
 
           <div className="mt-3 space-y-1.5">
-            <button
-              type="button"
-              onClick={() => setActiveRoom("all")}
-              className={`flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-xs font-bold transition ${
-                activeRoom === "all"
-                  ? "bg-[#004389] text-white shadow-sm"
-                  : "bg-slate-50 text-slate-700 hover:bg-blue-50"
-              }`}
-            >
-              <Hash className="h-3.5 w-3.5" />
-              Toàn khóa Pháp luật Đại cương
-            </button>
+            {user.role === "lecturer" && (
+              <button
+                type="button"
+                onClick={() => setActiveRoom("all")}
+                className={`flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-xs font-bold transition ${
+                  activeRoom === "all"
+                    ? "bg-[#004389] text-white shadow-sm"
+                    : "bg-slate-50 text-slate-700 hover:bg-blue-50"
+                }`}
+              >
+                <Hash className="h-3.5 w-3.5" />
+                Thông báo chung (Tất cả các lớp)
+              </button>
+            )}
 
             {classes.map((cls) => (
               <button
@@ -153,18 +155,24 @@ export function ClassroomChatPanel({
             ))}
 
             {user.role === "student" && (
-              <button
-                type="button"
-                onClick={() => setActiveRoom(`dm:${user.id}`)}
-                className={`flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-xs font-bold transition ${
-                  activeRoom === `dm:${user.id}`
-                    ? "bg-[#C8102E] text-white shadow-sm"
-                    : "bg-red-50/70 text-[#C8102E] hover:bg-red-100/70"
-                }`}
-              >
-                <Lock className="h-3.5 w-3.5" />
-                Nhắn tin riêng Giảng viên
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={() => setActiveRoom(`dm:${user.id}`)}
+                  className={`flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-xs font-bold transition ${
+                    activeRoom === `dm:${user.id}`
+                      ? "bg-[#C8102E] text-white shadow-sm"
+                      : "bg-red-50/70 text-[#C8102E] hover:bg-red-100/70"
+                  }`}
+                >
+                  <Lock className="h-3.5 w-3.5" />
+                  Nhắn tin riêng Giảng viên
+                </button>
+                <p className="rounded-xl bg-blue-50/70 px-3 py-2 text-[11px] font-medium text-[#004389]">
+                  🔒 Bảo mật theo lớp: Bạn chỉ xem được tin nhắn và thành viên online của riêng lớp{" "}
+                  <strong>{user.className}</strong>.
+                </p>
+              </>
             )}
           </div>
         </div>

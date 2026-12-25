@@ -18,6 +18,14 @@ export interface User {
 
 export type PublicUser = Omit<User, "passwordHash">;
 
+export interface Classroom {
+  id: string;
+  name: string;
+  academicYear: string;
+  description: string;
+  createdAt: string;
+}
+
 export interface SlideData {
   index: number;
   title: string;
@@ -43,6 +51,7 @@ export interface Lesson {
   attendancePoints: number;
   penaltyPoints: number;
   defaultTimeoutSeconds: number;
+  targetClass?: string; // "all" hoặc tên lớp cụ thể (cách ly giữa các lớp)
   published: boolean;
   createdBy: string;
   createdAt: string;
@@ -189,6 +198,7 @@ export interface Exam {
   maxAwayWarnings: number; // Số lần cảnh báo tối đa
   autoSubmitOnMaxWarnings: boolean;
   status: "draft" | "open" | "closed";
+  targetClass?: string; // "all" hoặc tên lớp cụ thể (cách ly giữa các lớp)
   accessCode: string;
   questions: ExamQuestion[];
   createdBy: string;
@@ -263,6 +273,7 @@ export interface SystemSettings {
 
 export interface DatabaseSchema {
   users: User[];
+  classrooms?: Classroom[];
   lessons: Lesson[];
   questions: Question[];
   attempts: Attempt[];

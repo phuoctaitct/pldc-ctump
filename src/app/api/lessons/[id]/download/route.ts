@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { db } from "@/lib/db";
+import { db, isAllowedForClass } from "@/lib/db";
 import { getSessionFromCookies } from "@/lib/security";
 
 export async function GET(
@@ -14,6 +14,12 @@ export async function GET(
   const lesson = await db.getLessonById(id);
   if (!lesson || !lesson.pptxFileData) {
     return NextResponse.json({ error: "Bài giảng này chưa có tệp PPTX gốc để tải." }, { status: 404 });
+  }
+  if (session.role === "student") {
+    const student = await db.findUserById(session.userId);
+    if (!student || !isAllowedForClass(lesson.targetClass, student.className)) {
+      return NextResponse.json({ error: "Bài giảng này thuộc lớp học khác." }, { status: 403 });
+    }
   }
   const buffer = Buffer.from(lesson.pptxFileData, "base64");
   const fileName = encodeURIComponent(lesson.pptxFileName || "Bai_giang_CTUMP.pptx");

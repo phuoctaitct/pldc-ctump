@@ -7,6 +7,7 @@ import { createInitialSeedData } from "../seed";
 import type {
   Attempt,
   ChatMessage,
+  Classroom,
   ClassroomGame,
   DatabaseSchema,
   Exam,
@@ -234,6 +235,36 @@ async function ensurePgSchema() {
   await pool.query(
     "UPDATE chat_messages SET sender_name = 'TS. Nguyễn Phước Tài' WHERE sender_id = 'usr_lecturer_01' AND sender_name = 'ThS. Nguyễn Phước Tài'"
   );
+  // Non-destructive additive migrations for Multi-Class Isolation & Classrooms (preserves 100% existing data)
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS classrooms (
+      id TEXT PRIMARY KEY,
+      name TEXT UNIQUE NOT NULL,
+      academic_year TEXT NOT NULL DEFAULT '2026 - 2027',
+      description TEXT NOT NULL DEFAULT '',
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+  `);
+  await pool.query(
+    "ALTER TABLE lessons ADD COLUMN IF NOT EXISTS target_class TEXT NOT NULL DEFAULT 'all'"
+  );
+  await pool.query(
+    "ALTER TABLE exams ADD COLUMN IF NOT EXISTS target_class TEXT NOT NULL DEFAULT 'all'"
+  );
+  // Auto-backfill existing student classes into classrooms table without touching any existing rows
+  const existingClasses = await pool.query(
+    "SELECT DISTINCT class_name FROM users WHERE role = 'student' AND TRIM(class_name) <> ''"
+  );
+  for (const row of existingClasses.rows) {
+    const cname = String(row.class_name || "").trim();
+    if (!cname) continue;
+    await pool.query(
+      `INSERT INTO classrooms (id, name, academic_year, description, created_at)
+       VALUES ($1, $2, '2026 - 2027', 'Lớp học phần Pháp luật Đại cương', NOW())
+       ON CONFLICT (name) DO NOTHING`,
+      [generateId("cls"), cname]
+    );
+  }
   pgInitialized = true;
 }
 
@@ -256,6 +287,7 @@ function ensureLocalDb(): DatabaseSchema {
     const parsed = JSON.parse(raw) as Partial<DatabaseSchema>;
     return {
       users: parsed.users || [],
+      classrooms: parsed.classrooms || [],
       lessons: parsed.lessons || [],
       questions: parsed.questions || [],
       attempts: parsed.attempts || [],
@@ -317,6 +349,17 @@ export function generateId(prefix: string): string {
   return `${prefix}_${crypto.randomBytes(8).toString("hex")}`;
 }
 
+export function isAllowedForClass(
+  targetClass: string | undefined | null,
+  studentClass: string | undefined | null
+): boolean {
+  const t = String(targetClass || "all").trim();
+  if (!t || t.toLowerCase() === "all") return true;
+  const s = String(studentClass || "").trim();
+  if (!s) return false;
+  return t.toLowerCase() === s.toLowerCase();
+}
+
 function mapPgUser(r: Record<string, unknown>): User {
   return {
     id: String(r.id),
@@ -366,6 +409,7 @@ function mapPgLesson(r: Record<string, unknown>): Lesson {
     attendancePoints: Number(r.attendance_points || 10),
     penaltyPoints: Number(r.penalty_points || 2),
     defaultTimeoutSeconds: Number(r.default_timeout_seconds || 8),
+    targetClass: r.target_class ? String(r.target_class) : "all",
     published: Boolean(r.published),
     createdBy: String(r.created_by),
     createdAt: new Date(String(r.created_at)).toISOString(),
@@ -498,6 +542,7 @@ function mapPgExam(r: Record<string, unknown>): Exam {
     maxAwayWarnings: Number(r.max_away_warnings || 3),
     autoSubmitOnMaxWarnings: Boolean(r.auto_submit_on_max_warnings),
     status: r.status as Exam["status"],
+    targetClass: r.target_class ? String(r.target_class) : "all",
     accessCode: String(r.access_code || ""),
     questions: Array.isArray(r.questions) ? r.questions : [],
     createdBy: String(r.created_by),
@@ -690,6 +735,39 @@ export const db = {
       .slice(-limit);
   },
 
+  /**
+   * STRICT CLASS ISOLATION FOR STUDENT CHAT:
+   * Returns messages inside the student's own class room PLUS lecturer-only announcements from 'all'.
+   * NEVER exposes any message written by a student from another class!
+   */
+  async listChatMessagesForStudentClass(
+    studentClass: string,
+    limit = 80
+  ): Promise<ChatMessage[]> {
+    if (USE_POSTGRES) {
+      await ensurePgSchema();
+      const { rows } = await getPgPool().query(
+        `SELECT * FROM (
+           SELECT * FROM chat_messages
+           WHERE (room = $1 AND (sender_role = 'lecturer' OR sender_class = $1))
+              OR (room = 'all' AND sender_role = 'lecturer')
+           ORDER BY created_at DESC LIMIT $2
+         ) sub ORDER BY created_at ASC`,
+        [studentClass, limit]
+      );
+      return rows.map(mapPgChat);
+    }
+    return ensureLocalDb()
+      .chatMessages.filter(
+        (m) =>
+          (m.room === studentClass &&
+            (m.senderRole === "lecturer" || m.senderClass === studentClass)) ||
+          (m.room === "all" && m.senderRole === "lecturer")
+      )
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+      .slice(-limit);
+  },
+
   async createChatMessage(msg: ChatMessage): Promise<ChatMessage> {
     if (USE_POSTGRES) {
       await ensurePgSchema();
@@ -767,6 +845,122 @@ export const db = {
     });
   },
 
+  async updateStudent(
+    userId: string,
+    updates: {
+      fullName?: string;
+      className?: string;
+      studentCode?: string;
+      email?: string;
+      passwordHash?: string;
+      mustChangePassword?: boolean;
+    }
+  ): Promise<User | null> {
+    const existing = await this.findUserById(userId);
+    if (!existing || existing.role !== "student") return null;
+
+    const nextFullName =
+      updates.fullName !== undefined ? updates.fullName.trim() : existing.fullName;
+    const nextClassName =
+      updates.className !== undefined ? updates.className.trim() : existing.className;
+    const nextStudentCode =
+      updates.studentCode !== undefined
+        ? updates.studentCode.trim().toUpperCase()
+        : existing.studentCode;
+    const nextEmail =
+      updates.email !== undefined ? updates.email.trim().toLowerCase() : existing.email;
+    const nextPasswordHash =
+      updates.passwordHash !== undefined ? updates.passwordHash : existing.passwordHash;
+    const nextMustChange =
+      updates.mustChangePassword !== undefined
+        ? updates.mustChangePassword
+        : existing.mustChangePassword;
+
+    if (nextClassName) {
+      await this.ensureClassroomExists(nextClassName);
+    }
+
+    if (USE_POSTGRES) {
+      await ensurePgSchema();
+      const pool = getPgPool();
+      await pool.query(
+        `UPDATE users
+         SET full_name = $1, class_name = $2, student_code = $3, email = $4,
+             password_hash = $5, must_change_password = $6
+         WHERE id = $7 AND role = 'student'`,
+        [
+          nextFullName,
+          nextClassName,
+          nextStudentCode,
+          nextEmail,
+          nextPasswordHash,
+          nextMustChange,
+          userId,
+        ]
+      );
+      // Keep denormalized student metadata synced in related records
+      await pool.query(
+        "UPDATE student_qna SET student_name = $1, student_code = $2, student_email = $3 WHERE student_id = $4",
+        [nextFullName, nextStudentCode, nextEmail, userId]
+      );
+      await pool.query(
+        "UPDATE game_submissions SET student_name = $1, student_code = $2, class_name = $3 WHERE student_id = $4",
+        [nextFullName, nextStudentCode, nextClassName, userId]
+      );
+      await pool.query(
+        "UPDATE exam_submissions SET student_name = $1, student_code = $2, student_email = $3, class_name = $4 WHERE student_id = $5",
+        [nextFullName, nextStudentCode, nextEmail, nextClassName, userId]
+      );
+      await pool.query(
+        "UPDATE chat_messages SET sender_name = $1, sender_code = $2, sender_class = $3 WHERE sender_id = $4",
+        [nextFullName, nextStudentCode, nextClassName, userId]
+      );
+      return this.findUserById(userId);
+    }
+
+    return withLocalWrite((store) => {
+      const u = store.users.find((item) => item.id === userId && item.role === "student");
+      if (!u) return null;
+      u.fullName = nextFullName;
+      u.className = nextClassName;
+      u.studentCode = nextStudentCode;
+      u.email = nextEmail;
+      u.passwordHash = nextPasswordHash;
+      u.mustChangePassword = nextMustChange;
+
+      store.qna.forEach((q) => {
+        if (q.studentId === userId) {
+          q.studentName = nextFullName;
+          q.studentCode = nextStudentCode;
+          q.studentEmail = nextEmail;
+        }
+      });
+      store.gameSubmissions.forEach((gs) => {
+        if (gs.studentId === userId) {
+          gs.studentName = nextFullName;
+          gs.studentCode = nextStudentCode;
+          gs.className = nextClassName;
+        }
+      });
+      store.examSubmissions.forEach((es) => {
+        if (es.studentId === userId) {
+          es.studentName = nextFullName;
+          es.studentCode = nextStudentCode;
+          es.studentEmail = nextEmail;
+          es.className = nextClassName;
+        }
+      });
+      store.chatMessages.forEach((cm) => {
+        if (cm.senderId === userId) {
+          cm.senderName = nextFullName;
+          cm.senderCode = nextStudentCode;
+          cm.senderClass = nextClassName;
+        }
+      });
+      return u;
+    });
+  },
+
   async deleteStudent(userId: string): Promise<void> {
     if (USE_POSTGRES) {
       await ensurePgSchema();
@@ -778,6 +972,203 @@ export const db = {
       store.attempts = store.attempts.filter((a) => a.studentId !== userId);
       store.progress = store.progress.filter((p) => p.studentId !== userId);
       store.qna = store.qna.filter((q) => q.studentId !== userId);
+      store.gameSubmissions = store.gameSubmissions.filter((g) => g.studentId !== userId);
+      store.examSubmissions = store.examSubmissions.filter((e) => e.studentId !== userId);
+      store.chatMessages = store.chatMessages.filter((c) => c.senderId !== userId);
+    });
+  },
+
+  // ---------- CLASSROOMS (MULTI-CLASS MANAGEMENT) ----------
+  async listClassrooms(): Promise<Classroom[]> {
+    if (USE_POSTGRES) {
+      await ensurePgSchema();
+      const { rows } = await getPgPool().query(
+        "SELECT * FROM classrooms ORDER BY name ASC"
+      );
+      return rows.map((r) => ({
+        id: String(r.id),
+        name: String(r.name),
+        academicYear: String(r.academic_year || "2026 - 2027"),
+        description: String(r.description || ""),
+        createdAt: new Date(String(r.created_at)).toISOString(),
+      }));
+    }
+    const store = ensureLocalDb();
+    const map = new Map<string, Classroom>();
+    for (const c of store.classrooms || []) {
+      map.set(c.name.toLowerCase(), c);
+    }
+    for (const u of store.users) {
+      if (u.role === "student" && u.className?.trim()) {
+        const key = u.className.trim().toLowerCase();
+        if (!map.has(key)) {
+          map.set(key, {
+            id: `cls_${key.replace(/[^a-z0-9]/g, "_")}`,
+            name: u.className.trim(),
+            academicYear: "2026 - 2027",
+            description: "Lớp học phần Pháp luật Đại cương",
+            createdAt: u.createdAt,
+          });
+        }
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name, "vi"));
+  },
+
+  async ensureClassroomExists(className: string, academicYear = "2026 - 2027"): Promise<void> {
+    const clean = className.trim();
+    if (!clean || clean.toLowerCase() === "all") return;
+    if (USE_POSTGRES) {
+      await ensurePgSchema();
+      await getPgPool().query(
+        `INSERT INTO classrooms (id, name, academic_year, description, created_at)
+         VALUES ($1, $2, $3, 'Lớp học phần Pháp luật Đại cương', NOW())
+         ON CONFLICT (name) DO NOTHING`,
+        [generateId("cls"), clean, academicYear]
+      );
+      return;
+    }
+    await withLocalWrite((store) => {
+      if (!store.classrooms) store.classrooms = [];
+      if (!store.classrooms.some((c) => c.name.toLowerCase() === clean.toLowerCase())) {
+        store.classrooms.push({
+          id: generateId("cls"),
+          name: clean,
+          academicYear,
+          description: "Lớp học phần Pháp luật Đại cương",
+          createdAt: new Date().toISOString(),
+        });
+      }
+    });
+  },
+
+  async createClassroom(cls: Classroom): Promise<Classroom> {
+    if (USE_POSTGRES) {
+      await ensurePgSchema();
+      await getPgPool().query(
+        `INSERT INTO classrooms (id, name, academic_year, description, created_at)
+         VALUES ($1, $2, $3, $4, $5)`,
+        [cls.id, cls.name, cls.academicYear, cls.description, cls.createdAt]
+      );
+      return cls;
+    }
+    return withLocalWrite((store) => {
+      if (!store.classrooms) store.classrooms = [];
+      store.classrooms.push(cls);
+      return cls;
+    });
+  },
+
+  async renameClassroom(
+    oldName: string,
+    newName: string,
+    academicYear?: string,
+    description?: string
+  ): Promise<void> {
+    const cleanOld = oldName.trim();
+    const cleanNew = newName.trim();
+    if (!cleanOld || !cleanNew) return;
+
+    if (USE_POSTGRES) {
+      await ensurePgSchema();
+      const pool = getPgPool();
+      await pool.query(
+        `UPDATE classrooms
+         SET name = $1,
+             academic_year = COALESCE($2, academic_year),
+             description = COALESCE($3, description)
+         WHERE name = $4`,
+        [cleanNew, academicYear ?? null, description ?? null, cleanOld]
+      );
+      if (cleanOld !== cleanNew) {
+        await pool.query("UPDATE users SET class_name = $1 WHERE class_name = $2", [
+          cleanNew,
+          cleanOld,
+        ]);
+        await pool.query("UPDATE lessons SET target_class = $1 WHERE target_class = $2", [
+          cleanNew,
+          cleanOld,
+        ]);
+        await pool.query("UPDATE exams SET target_class = $1 WHERE target_class = $2", [
+          cleanNew,
+          cleanOld,
+        ]);
+        await pool.query("UPDATE classroom_games SET target_class = $1 WHERE target_class = $2", [
+          cleanNew,
+          cleanOld,
+        ]);
+        await pool.query("UPDATE game_submissions SET class_name = $1 WHERE class_name = $2", [
+          cleanNew,
+          cleanOld,
+        ]);
+        await pool.query("UPDATE exam_submissions SET class_name = $1 WHERE class_name = $2", [
+          cleanNew,
+          cleanOld,
+        ]);
+        await pool.query("UPDATE chat_messages SET room = $1 WHERE room = $2", [
+          cleanNew,
+          cleanOld,
+        ]);
+        await pool.query("UPDATE chat_messages SET sender_class = $1 WHERE sender_class = $2", [
+          cleanNew,
+          cleanOld,
+        ]);
+      }
+      return;
+    }
+
+    await withLocalWrite((store) => {
+      if (!store.classrooms) store.classrooms = [];
+      const existing = store.classrooms.find((c) => c.name === cleanOld);
+      if (existing) {
+        existing.name = cleanNew;
+        if (academicYear !== undefined) existing.academicYear = academicYear;
+        if (description !== undefined) existing.description = description;
+      } else {
+        store.classrooms.push({
+          id: generateId("cls"),
+          name: cleanNew,
+          academicYear: academicYear || "2026 - 2027",
+          description: description || "",
+          createdAt: new Date().toISOString(),
+        });
+      }
+      if (cleanOld !== cleanNew) {
+        store.users.forEach((u) => {
+          if (u.className === cleanOld) u.className = cleanNew;
+        });
+        store.lessons.forEach((l) => {
+          if (l.targetClass === cleanOld) l.targetClass = cleanNew;
+        });
+        store.exams.forEach((e) => {
+          if (e.targetClass === cleanOld) e.targetClass = cleanNew;
+        });
+        store.games.forEach((g) => {
+          if (g.targetClass === cleanOld) g.targetClass = cleanNew;
+        });
+        store.gameSubmissions.forEach((gs) => {
+          if (gs.className === cleanOld) gs.className = cleanNew;
+        });
+        store.examSubmissions.forEach((es) => {
+          if (es.className === cleanOld) es.className = cleanNew;
+        });
+        store.chatMessages.forEach((cm) => {
+          if (cm.room === cleanOld) cm.room = cleanNew;
+          if (cm.senderClass === cleanOld) cm.senderClass = cleanNew;
+        });
+      }
+    });
+  },
+
+  async deleteClassroom(className: string): Promise<void> {
+    const clean = className.trim();
+    if (USE_POSTGRES) {
+      await ensurePgSchema();
+      await getPgPool().query("DELETE FROM classrooms WHERE name = $1", [clean]);
+      return;
+    }
+    await withLocalWrite((store) => {
+      store.classrooms = (store.classrooms || []).filter((c) => c.name !== clean);
     });
   },
 
@@ -814,8 +1205,8 @@ export const db = {
       await ensurePgSchema();
       const pool = getPgPool();
       await pool.query(
-        `INSERT INTO lessons (id, title, chapter, description, type, youtube_url, youtube_id, pptx_file_name, pptx_file_data, slides, duration_seconds, attendance_points, penalty_points, default_timeout_seconds, published, created_by, created_at, updated_at)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)`,
+        `INSERT INTO lessons (id, title, chapter, description, type, youtube_url, youtube_id, pptx_file_name, pptx_file_data, slides, duration_seconds, attendance_points, penalty_points, default_timeout_seconds, target_class, published, created_by, created_at, updated_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)`,
         [
           lesson.id,
           lesson.title,
@@ -831,6 +1222,7 @@ export const db = {
           lesson.attendancePoints,
           lesson.penaltyPoints,
           lesson.defaultTimeoutSeconds,
+          lesson.targetClass || "all",
           lesson.published,
           lesson.createdBy,
           lesson.createdAt,
@@ -874,8 +1266,8 @@ export const db = {
          SET title=$1, chapter=$2, description=$3, youtube_url=$4, youtube_id=$5,
              pptx_file_name=$6, pptx_file_data=$7, slides=$8, duration_seconds=$9,
              attendance_points=$10, penalty_points=$11, default_timeout_seconds=$12,
-             published=$13, updated_at=$14
-         WHERE id=$15`,
+             target_class=$13, published=$14, updated_at=$15
+         WHERE id=$16`,
         [
           lesson.title,
           lesson.chapter,
@@ -889,6 +1281,7 @@ export const db = {
           lesson.attendancePoints,
           lesson.penaltyPoints,
           lesson.defaultTimeoutSeconds,
+          lesson.targetClass || "all",
           lesson.published,
           lesson.updatedAt,
           lesson.id,
@@ -1650,8 +2043,8 @@ export const db = {
     if (USE_POSTGRES) {
       await ensurePgSchema();
       await getPgPool().query(
-        `INSERT INTO exams (id, title, description, duration_minutes, max_score, shuffle_questions, shuffle_options, away_warning_seconds, max_away_warnings, auto_submit_on_max_warnings, status, access_code, questions, created_by, created_at, updated_at)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)`,
+        `INSERT INTO exams (id, title, description, duration_minutes, max_score, shuffle_questions, shuffle_options, away_warning_seconds, max_away_warnings, auto_submit_on_max_warnings, status, target_class, access_code, questions, created_by, created_at, updated_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)`,
         [
           exam.id,
           exam.title,
@@ -1664,6 +2057,7 @@ export const db = {
           exam.maxAwayWarnings,
           exam.autoSubmitOnMaxWarnings,
           exam.status,
+          exam.targetClass || "all",
           exam.accessCode,
           JSON.stringify(exam.questions),
           exam.createdBy,
@@ -1683,7 +2077,7 @@ export const db = {
     if (USE_POSTGRES) {
       await ensurePgSchema();
       await getPgPool().query(
-        `UPDATE exams SET title=$1, description=$2, duration_minutes=$3, max_score=$4, shuffle_questions=$5, shuffle_options=$6, away_warning_seconds=$7, max_away_warnings=$8, auto_submit_on_max_warnings=$9, status=$10, access_code=$11, questions=$12, updated_at=$13 WHERE id=$14`,
+        `UPDATE exams SET title=$1, description=$2, duration_minutes=$3, max_score=$4, shuffle_questions=$5, shuffle_options=$6, away_warning_seconds=$7, max_away_warnings=$8, auto_submit_on_max_warnings=$9, status=$10, target_class=$11, access_code=$12, questions=$13, updated_at=$14 WHERE id=$15`,
         [
           exam.title,
           exam.description,
@@ -1695,6 +2089,7 @@ export const db = {
           exam.maxAwayWarnings,
           exam.autoSubmitOnMaxWarnings,
           exam.status,
+          exam.targetClass || "all",
           exam.accessCode,
           JSON.stringify(exam.questions),
           exam.updatedAt,

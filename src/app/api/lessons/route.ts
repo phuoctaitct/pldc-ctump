@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { db, generateId } from "@/lib/db";
+import { db, generateId, isAllowedForClass } from "@/lib/db";
 import { parsePptxBuffer } from "@/lib/pptx-parser";
 import { extractYouTubeId, getSessionFromCookies } from "@/lib/security";
 import type { Lesson, Question, SlideData } from "@/lib/types";
@@ -28,10 +28,15 @@ export async function GET(request: Request) {
     const statusFilter = url.searchParams.get("status") || "all";
 
     const isLecturer = currentUser.role === "lecturer";
-    const [lessons, allQuestions] = await Promise.all([
+    const [allLessons, allQuestions] = await Promise.all([
       db.listLessons(isLecturer),
       db.listAllQuestions(),
     ]);
+
+    // STRICT MULTI-CLASS ISOLATION: Student ONLY sees lessons for "all" or their own class!
+    const lessons = isLecturer
+      ? allLessons
+      : allLessons.filter((l) => isAllowedForClass(l.targetClass, currentUser.className));
 
     // STRICT PRIVACY ISOLATION: Student ONLY ever fetches their own progress
     const myProgress = isLecturer
@@ -124,6 +129,7 @@ export async function POST(request: Request) {
     let attendancePoints = 10;
     let penaltyPoints = 2;
     let defaultTimeoutSeconds = 8;
+    let targetClass = "all";
     let published = true;
     let pptxFileName: string | undefined;
     let pptxFileData: string | undefined;
@@ -144,6 +150,7 @@ export async function POST(request: Request) {
         5,
         Math.min(60, Number(formData.get("defaultTimeoutSeconds") || 8))
       );
+      targetClass = String(formData.get("targetClass") || "all").trim() || "all";
       published = String(formData.get("published") || "true") !== "false";
 
       const questionsJson = String(formData.get("questions") || "[]");
@@ -188,6 +195,7 @@ export async function POST(request: Request) {
         5,
         Math.min(60, Number(body.defaultTimeoutSeconds || 8))
       );
+      targetClass = String(body.targetClass || "all").trim() || "all";
       published = body.published !== false;
       slides = Array.isArray(body.slides) ? body.slides : [];
       rawQuestions = Array.isArray(body.questions) ? body.questions : [];
@@ -260,6 +268,7 @@ export async function POST(request: Request) {
       attendancePoints,
       penaltyPoints,
       defaultTimeoutSeconds,
+      targetClass,
       published,
       createdBy: session.userId,
       createdAt: now,

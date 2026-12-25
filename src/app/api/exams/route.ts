@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { db, generateId } from "@/lib/db";
+import { db, generateId, isAllowedForClass } from "@/lib/db";
 import { getSessionFromCookies } from "@/lib/security";
 import type { Exam, ExamQuestion } from "@/lib/types";
 
@@ -35,11 +35,12 @@ export async function GET() {
       return NextResponse.json({ exams: enriched });
     }
 
-    // STUDENT VIEW: Only open exams + THIS student's own submission, NEVER exposing correct answers!
-    const [exams, mySubs] = await Promise.all([
+    // STUDENT VIEW: Strict class isolation + ONLY open exams + THIS student's own submission!
+    const [allOpenExams, mySubs] = await Promise.all([
       db.listExams(true),
       db.listExamSubmissionsByStudent(user.id),
     ]);
+    const exams = allOpenExams.filter((ex) => isAllowedForClass(ex.targetClass, user.className));
 
     const visible = exams.map((ex) => {
       const mySub = mySubs.find((s) => s.examId === ex.id) || null;
@@ -121,6 +122,7 @@ export async function POST(request: Request) {
       maxAwayWarnings,
       autoSubmitOnMaxWarnings: Boolean(body.autoSubmitOnMaxWarnings),
       status: body.status === "draft" ? "draft" : "open",
+      targetClass: String(body.targetClass || "all").trim() || "all",
       accessCode,
       questions,
       createdBy: session.userId,

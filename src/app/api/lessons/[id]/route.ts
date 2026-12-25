@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { db, generateId } from "@/lib/db";
+import { db, generateId, isAllowedForClass } from "@/lib/db";
 import { extractYouTubeId, getSessionFromCookies } from "@/lib/security";
 import type { Question } from "@/lib/types";
 
@@ -24,6 +24,12 @@ export async function GET(
     const lesson = await db.getLessonById(id);
     if (!lesson || (!lesson.published && user.role !== "lecturer")) {
       return NextResponse.json({ error: "Không tìm thấy bài giảng." }, { status: 404 });
+    }
+    if (user.role === "student" && !isAllowedForClass(lesson.targetClass, user.className)) {
+      return NextResponse.json(
+        { error: "Bài giảng này thuộc lớp học khác — bạn không có quyền truy cập." },
+        { status: 403 }
+      );
     }
 
     const questions = await db.listQuestionsByLesson(id);
@@ -115,6 +121,10 @@ export async function PUT(
         body.defaultTimeoutSeconds !== undefined
           ? Math.max(5, Math.min(60, Number(body.defaultTimeoutSeconds)))
           : existing.defaultTimeoutSeconds,
+      targetClass:
+        body.targetClass !== undefined
+          ? String(body.targetClass || "all").trim() || "all"
+          : existing.targetClass || "all",
       published: body.published !== undefined ? Boolean(body.published) : existing.published,
       updatedAt: new Date().toISOString(),
     };

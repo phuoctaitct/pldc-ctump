@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { db, generateId } from "@/lib/db";
+import { db, generateId, isAllowedForClass } from "@/lib/db";
 import { pushAttendanceToGoogleSheet } from "@/lib/google-sheet";
 import { getSessionFromCookies } from "@/lib/security";
 import type { Attempt, AttemptStatus } from "@/lib/types";
@@ -18,6 +18,19 @@ export async function POST(
     }
 
     const { id: lessonId } = await context.params;
+    const [student, lesson] = await Promise.all([
+      db.findUserById(session.userId),
+      db.getLessonById(lessonId),
+    ]);
+    if (!student || !lesson) {
+      return NextResponse.json({ error: "Bài giảng không tồn tại." }, { status: 404 });
+    }
+    if (!isAllowedForClass(lesson.targetClass, student.className)) {
+      return NextResponse.json(
+        { error: "Bài giảng này thuộc lớp học khác." },
+        { status: 403 }
+      );
+    }
     const body = await request.json();
     const questionId = String(body.questionId || "");
     const timedOut = Boolean(body.timedOut);

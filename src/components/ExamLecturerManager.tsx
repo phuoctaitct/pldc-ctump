@@ -30,7 +30,7 @@ type EnrichedExam = Exam & {
   };
 };
 
-export function ExamLecturerManager() {
+export function ExamLecturerManager({ classes = [] }: { classes?: string[] }) {
   const [subTab, setSubTab] = useState<"list" | "monitor" | "create">("list");
   const [exams, setExams] = useState<EnrichedExam[]>([]);
   const [monitorExamId, setMonitorExamId] = useState<string>("");
@@ -58,6 +58,7 @@ export function ExamLecturerManager() {
   const [awayWarningSeconds, setAwayWarningSeconds] = useState(60);
   const [maxAwayWarnings, setMaxAwayWarnings] = useState(3);
   const [autoSubmitOnMaxWarnings, setAutoSubmitOnMaxWarnings] = useState(false);
+  const [targetClass, setTargetClass] = useState("all");
   const [accessCode, setAccessCode] = useState("CTUMP400");
   const [draftQs, setDraftQs] = useState([
     { prompt: "", options: ["", "", "", ""], correctOptionIndex: 0 },
@@ -181,6 +182,7 @@ export function ExamLecturerManager() {
         awayWarningSeconds,
         maxAwayWarnings,
         autoSubmitOnMaxWarnings,
+        targetClass,
         accessCode,
         status: "open",
         autoDividePoints: true,
@@ -263,6 +265,11 @@ export function ExamLecturerManager() {
                         Mã phòng: {ex.accessCode}
                       </span>
                     )}
+                    <span className="rounded-full bg-blue-50 px-2 py-0.5 text-xs font-bold text-[#004389]">
+                      {ex.targetClass && ex.targetClass !== "all"
+                        ? `Lớp: ${ex.targetClass}`
+                        : "Tất cả các lớp"}
+                    </span>
                     <span className="rounded-full bg-red-50 px-2 py-0.5 text-xs font-bold text-[#C8102E]">
                       Cảnh báo rời: {ex.awayWarningSeconds}s
                     </span>
@@ -498,6 +505,23 @@ export function ExamLecturerManager() {
                 placeholder="VD: Kiểm tra Giữa kỳ Pháp luật Đại cương - Đợt 2"
                 className="input-field"
               />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-bold text-slate-600">
+                Áp dụng cho lớp (cách ly giữa các lớp)
+              </label>
+              <select
+                value={targetClass}
+                onChange={(e) => setTargetClass(e.target.value)}
+                className="input-field"
+              >
+                <option value="all">Tất cả các lớp</option>
+                {classes.map((c) => (
+                  <option key={c} value={c}>
+                    Chỉ riêng lớp {c}
+                  </option>
+                ))}
+              </select>
             </div>
             <div>
               <label className="mb-1 block text-xs font-bold text-slate-600">

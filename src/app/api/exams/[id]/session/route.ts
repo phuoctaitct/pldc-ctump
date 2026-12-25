@@ -1,6 +1,6 @@
 import crypto from "crypto";
 import { NextResponse } from "next/server";
-import { db, generateId } from "@/lib/db";
+import { db, generateId, isAllowedForClass } from "@/lib/db";
 import { getSessionFromCookies } from "@/lib/security";
 import type { Exam, ExamQuestion, ExamSubmission, ExamViolationEvent } from "@/lib/types";
 
@@ -90,6 +90,12 @@ export async function POST(
       return NextResponse.json(
         { error: "Bài kiểm tra chưa mở hoặc đã đóng." },
         { status: 404 }
+      );
+    }
+    if (!isAllowedForClass(exam.targetClass, student.className)) {
+      return NextResponse.json(
+        { error: "Bài kiểm tra này dành riêng cho lớp học khác." },
+        { status: 403 }
       );
     }
 

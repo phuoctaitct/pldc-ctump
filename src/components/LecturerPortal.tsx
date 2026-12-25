@@ -12,16 +12,20 @@ import {
   FileSpreadsheet,
   FileText,
   Filter,
+  FolderPlus,
   Gamepad2,
   HelpCircle,
   KeyRound,
+  Lock,
   LogOut,
   MessageCircle,
   MessageSquare,
+  Pencil,
   PlayCircle,
   Plus,
   RefreshCw,
   RotateCcw,
+  Save,
   Search,
   Send,
   Settings,
@@ -30,6 +34,7 @@ import {
   UserPlus,
   Users,
   Video,
+  X,
 } from "lucide-react";
 import { BrandHeader } from "./BrandHeader";
 import { DropdownMenuBar, type DropdownGroup } from "./DropdownMenuBar";
@@ -37,6 +42,7 @@ import { ClassroomGameLecturer } from "./ClassroomGameLecturer";
 import { ExamLecturerManager } from "./ExamLecturerManager";
 import { ClassroomChatPanel } from "./ClassroomChatPanel";
 import type {
+  Classroom,
   Lesson,
   PublicUser,
   StudentQuestion,
@@ -113,6 +119,7 @@ export function LecturerPortal({
   const [formAttendancePoints, setFormAttendancePoints] = useState(10);
   const [formPenaltyPoints, setFormPenaltyPoints] = useState(2);
   const [formDefaultTimeout, setFormDefaultTimeout] = useState(8);
+  const [formTargetClass, setFormTargetClass] = useState("all");
   const [draftQuestions, setDraftQuestions] = useState<DraftQuestion[]>([
     createEmptyQuestion(0, 8),
     createEmptyQuestion(1, 8),
@@ -130,8 +137,42 @@ export function LecturerPortal({
     Array<PublicUser & { attendance: AttendanceExportRow | null }>
   >([]);
   const [classes, setClasses] = useState<string[]>([]);
+  const [classrooms, setClassrooms] = useState<
+    Array<
+      Classroom & {
+        studentCount: number;
+        lessonCount: number;
+        examCount: number;
+        gameCount: number;
+      }
+    >
+  >([]);
+  const [newClassName, setNewClassName] = useState("");
+  const [newClassYear, setNewClassYear] = useState("2026 - 2027");
+  const [newClassDesc, setNewClassDesc] = useState("");
+  const [renamingClass, setRenamingClass] = useState<{
+    oldName: string;
+    newName: string;
+    academicYear: string;
+  } | null>(null);
+  const [classNotice, setClassNotice] = useState<{ type: "ok" | "err"; text: string } | null>(null);
+
+  // Edit Student Modal state
+  const [editingStudent, setEditingStudent] = useState<{
+    id: string;
+    fullName: string;
+    studentCode: string;
+    email: string;
+    className: string;
+    newPassword: string;
+    mustChangePassword: boolean;
+  } | null>(null);
+  const [savingStudentEdit, setSavingStudentEdit] = useState(false);
+  const [editStudentErr, setEditStudentErr] = useState<string | null>(null);
+
   const [studentSearch, setStudentSearch] = useState("");
   const [classFilter, setClassFilter] = useState("all");
+  const [uploadTargetClass, setUploadTargetClass] = useState("auto");
   const [attendanceRows, setAttendanceRows] = useState<AttendanceExportRow[]>([]);
   const [onlyPenalized, setOnlyPenalized] = useState(false);
 
@@ -202,6 +243,14 @@ export function LecturerPortal({
     }
   }, [lessonSearch, lessonTypeFilter, lessonChapterFilter]);
 
+  const loadClasses = useCallback(async () => {
+    const res = await fetch("/api/lecturer/classes");
+    if (res.ok) {
+      const data = await res.json();
+      setClassrooms(data.classrooms || []);
+    }
+  }, []);
+
   const loadStudents = useCallback(async () => {
     const params = new URLSearchParams();
     if (studentSearch.trim()) params.set("search", studentSearch.trim());
@@ -251,7 +300,8 @@ export function LecturerPortal({
   useEffect(() => {
     void loadStudents();
     void loadAttendance();
-  }, [loadStudents, loadAttendance]);
+    void loadClasses();
+  }, [loadStudents, loadAttendance, loadClasses]);
 
   useEffect(() => {
     void loadGoogleSheetSettings();
@@ -318,6 +368,7 @@ export function LecturerPortal({
         fd.set("attendancePoints", String(formAttendancePoints));
         fd.set("penaltyPoints", String(formPenaltyPoints));
         fd.set("defaultTimeoutSeconds", String(formDefaultTimeout));
+        fd.set("targetClass", formTargetClass);
         fd.set("pptxFile", formPptxFile);
         fd.set("questions", JSON.stringify(validQs));
         res = await fetch("/api/lessons", { method: "POST", body: fd });
@@ -334,6 +385,7 @@ export function LecturerPortal({
             attendancePoints: formAttendancePoints,
             penaltyPoints: formPenaltyPoints,
             defaultTimeoutSeconds: formDefaultTimeout,
+            targetClass: formTargetClass,
             questions: validQs,
           }),
         });
@@ -388,6 +440,7 @@ export function LecturerPortal({
       setStudentNotice("Đã tạo tài khoản sinh viên mới với mật khẩu mặc định 123456 (đã băm scrypt).");
       await loadStudents();
       await loadAttendance();
+      await loadClasses();
     } else {
       setStudentNotice(
         data.skipped?.[0]?.reason || data.error || "Không thể thêm sinh viên."
@@ -403,6 +456,9 @@ export function LecturerPortal({
     try {
       const fd = new FormData();
       fd.set("file", rosterFile);
+      if (uploadTargetClass && uploadTargetClass !== "auto") {
+        fd.set("overrideClassName", uploadTargetClass);
+      }
       const res = await fetch("/api/lecturer/students/upload", {
         method: "POST",
         body: fd,
@@ -411,10 +467,11 @@ export function LecturerPortal({
       if (res.ok) {
         setRosterFile(null);
         setStudentNotice(
-          `Upload file thành công! Đọc được ${data.totalRows} dòng: Tạo mới ${data.createdCount} sinh viên (mật khẩu mặc định 123456), bỏ qua ${data.skippedCount} dòng trùng/không hợp lệ.`
+          `Upload file thành công! Đọc được ${data.totalRows} dòng: Tạo mới ${data.createdCount} sinh viên (mật khẩu mặc định 123456), bỏ qua ${data.skippedCount} dòng trùng/không hợp lệ. Toàn bộ dữ liệu lớp cũ được giữ nguyên.`
         );
         await loadStudents();
         await loadAttendance();
+        await loadClasses();
       } else {
         setStudentNotice(data.error || "Không thể đọc tệp danh sách sinh viên.");
       }
@@ -485,12 +542,119 @@ export function LecturerPortal({
     }
   };
 
-  const handleDeleteStudent = async (studentId: string, email: string) => {
-    if (!window.confirm(`Xác nhận xóa tài khoản sinh viên ${email}?`)) return;
+  const handleDeleteStudent = async (studentId: string, fullName: string, email: string) => {
+    if (
+      !window.confirm(
+        `Xác nhận xóa học viên/sinh viên "${fullName}" (${email})?\nHành động này sẽ xóa tài khoản khỏi hệ thống.`
+      )
+    )
+      return;
     const res = await fetch(`/api/lecturer/students?id=${studentId}`, { method: "DELETE" });
     if (res.ok) {
+      setStudentNotice(`Đã xóa tài khoản sinh viên ${fullName} (${email}).`);
       await loadStudents();
       await loadAttendance();
+      await loadClasses();
+    }
+  };
+
+  const handleSaveStudentEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingStudent) return;
+    setEditStudentErr(null);
+    setSavingStudentEdit(true);
+    try {
+      const res = await fetch("/api/lecturer/students", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          studentId: editingStudent.id,
+          fullName: editingStudent.fullName,
+          studentCode: editingStudent.studentCode,
+          email: editingStudent.email,
+          className: editingStudent.className,
+          newPassword: editingStudent.newPassword,
+          mustChangePassword: editingStudent.mustChangePassword,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setEditStudentErr(data.error || "Không thể cập nhật sinh viên.");
+      } else {
+        setStudentNotice(data.message);
+        setEditingStudent(null);
+        await loadStudents();
+        await loadAttendance();
+        await loadClasses();
+      }
+    } catch {
+      setEditStudentErr("Lỗi kết nối khi lưu thông tin sinh viên.");
+    } finally {
+      setSavingStudentEdit(false);
+    }
+  };
+
+  const handleCreateClassroom = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setClassNotice(null);
+    const res = await fetch("/api/lecturer/classes", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        name: newClassName,
+        academicYear: newClassYear,
+        description: newClassDesc,
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      setClassNotice({ type: "err", text: data.error || "Không thể tạo lớp mới." });
+    } else {
+      setClassNotice({ type: "ok", text: data.message });
+      setNewClassName("");
+      setNewClassDesc("");
+      await loadClasses();
+      await loadStudents();
+    }
+  };
+
+  const handleSaveRenameClass = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!renamingClass) return;
+    setClassNotice(null);
+    const res = await fetch("/api/lecturer/classes", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(renamingClass),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      setClassNotice({ type: "err", text: data.error || "Không thể cập nhật lớp." });
+    } else {
+      setClassNotice({ type: "ok", text: data.message });
+      if (classFilter === renamingClass.oldName) setClassFilter(renamingClass.newName);
+      setRenamingClass(null);
+      await loadClasses();
+      await loadStudents();
+      await loadAttendance();
+      await loadLessons();
+    }
+  };
+
+  const handleDeleteClassroom = async (name: string) => {
+    if (!window.confirm(`Xóa lớp trống "${name}"?`)) return;
+    setClassNotice(null);
+    const res = await fetch(`/api/lecturer/classes?name=${encodeURIComponent(name)}`, {
+      method: "DELETE",
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      setClassNotice({ type: "err", text: data.error || "Không thể xóa lớp." });
+    } else {
+      setClassNotice({ type: "ok", text: data.message });
+      if (classFilter === name) setClassFilter("all");
+      await loadClasses();
+      await loadStudents();
     }
   };
 
@@ -879,6 +1043,12 @@ export function LecturerPortal({
                         )}
                         {l.type === "youtube" ? "Video YouTube" : "Bài giảng PPTX"}
                       </span>
+                      <span className="ml-1.5 inline-flex items-center gap-1 rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-bold text-slate-700">
+                        <Lock className="h-3 w-3 text-[#004389]" />
+                        {l.targetClass && l.targetClass !== "all"
+                          ? `Riêng lớp ${l.targetClass}`
+                          : "Tất cả lớp"}
+                      </span>
                       <p className="mt-2 text-xs font-semibold text-slate-400">{l.chapter}</p>
                       <h3 className="mt-0.5 text-base font-extrabold text-[#004389]">{l.title}</h3>
                     </div>
@@ -981,6 +1151,23 @@ export function LecturerPortal({
                     onChange={(e) => setFormChapter(e.target.value)}
                     className="input-field"
                   />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-bold text-slate-600">
+                    Phạm vi lớp được xem (cách ly giữa các lớp)
+                  </label>
+                  <select
+                    value={formTargetClass}
+                    onChange={(e) => setFormTargetClass(e.target.value)}
+                    className="input-field"
+                  >
+                    <option value="all">Tất cả các lớp (dùng chung)</option>
+                    {classes.map((c) => (
+                      <option key={c} value={c}>
+                        Chỉ riêng lớp {c}
+                      </option>
+                    ))}
+                  </select>
                 </div>
                 <div className="md:col-span-2">
                   <label className="mb-1 block text-xs font-bold text-slate-600">
@@ -1287,7 +1474,7 @@ export function LecturerPortal({
         )}
 
         {/* VIEW: 400-STUDENT EXAM & PROCTOR MONITOR */}
-        {activeView === "exams_manage" && <ExamLecturerManager />}
+        {activeView === "exams_manage" && <ExamLecturerManager classes={classes} />}
 
         {/* VIEW 4: ATTENDANCE SUMMARY TABLE */}
         {activeView === "attendance_table" && (
@@ -1419,9 +1606,198 @@ export function LecturerPortal({
           </div>
         )}
 
-        {/* VIEW 5: MANAGE STUDENTS */}
+        {/* VIEW 5: MANAGE CLASSES & STUDENTS (PRESERVE DATA, EDIT NAME/PASSWORD/CLASS, DELETE, STRICT CLASS ISOLATION) */}
         {activeView === "students_manage" && (
           <div className="space-y-5">
+            {/* CLASSROOM MANAGEMENT SECTION (CURRENT & NEW FUTURE CLASSES) */}
+            <div className="card-surface p-5">
+              <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 pb-4">
+                <div>
+                  <h3 className="flex items-center gap-2 text-base font-extrabold text-[#004389]">
+                    <FolderPlus className="h-5 w-5 text-[#C8102E]" />
+                    Quản lý Lớp học (Lớp hiện tại &amp; Tạo lớp mới — Cách ly tuyệt đối giữa các lớp)
+                  </h3>
+                  <p className="mt-0.5 text-xs text-slate-500">
+                    Mỗi lớp có không gian học tập, phòng chat, danh sách online, học liệu và kiểm tra riêng biệt — sinh viên lớp này{" "}
+                    <strong>không thể xem</strong> thông tin lớp khác. Toàn bộ dữ liệu lớp cũ được bảo toàn 100%.
+                  </p>
+                </div>
+                <span className="rounded-full bg-blue-50 px-3 py-1 text-xs font-extrabold text-[#004389]">
+                  {classrooms.length} lớp đang hoạt động
+                </span>
+              </div>
+
+              {/* Create New Class Form */}
+              <form
+                onSubmit={handleCreateClassroom}
+                className="mt-4 grid gap-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 md:grid-cols-12 md:items-end"
+              >
+                <div className="md:col-span-4">
+                  <label className="mb-1 block text-xs font-bold text-slate-600">
+                    Tên lớp mới *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={newClassName}
+                    onChange={(e) => setNewClassName(e.target.value)}
+                    placeholder="VD: YK51-A, Dược K53, ĐD K52..."
+                    className="input-field py-2 text-xs"
+                  />
+                </div>
+                <div className="md:col-span-3">
+                  <label className="mb-1 block text-xs font-bold text-slate-600">Năm học</label>
+                  <input
+                    type="text"
+                    value={newClassYear}
+                    onChange={(e) => setNewClassYear(e.target.value)}
+                    className="input-field py-2 text-xs"
+                  />
+                </div>
+                <div className="md:col-span-3">
+                  <label className="mb-1 block text-xs font-bold text-slate-600">Ghi chú</label>
+                  <input
+                    type="text"
+                    value={newClassDesc}
+                    onChange={(e) => setNewClassDesc(e.target.value)}
+                    placeholder="Học kỳ / Khoa..."
+                    className="input-field py-2 text-xs"
+                  />
+                </div>
+                <div className="md:col-span-2">
+                  <button type="submit" className="btn-crimson w-full py-2 text-xs">
+                    <Plus className="h-3.5 w-3.5" />
+                    Tạo lớp mới
+                  </button>
+                </div>
+              </form>
+
+              {classNotice && (
+                <div
+                  className={`mt-3 rounded-xl border px-3.5 py-2 text-xs font-bold ${
+                    classNotice.type === "ok"
+                      ? "border-emerald-200 bg-emerald-50 text-emerald-800"
+                      : "border-red-200 bg-red-50 text-[#C8102E]"
+                  }`}
+                >
+                  {classNotice.text}
+                </div>
+              )}
+
+              {/* Registered Classes Cards */}
+              <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                {classrooms.map((cls) => {
+                  const isSelected = classFilter === cls.name;
+                  const isRenaming = renamingClass?.oldName === cls.name;
+                  return (
+                    <div
+                      key={cls.id}
+                      className={`rounded-xl border p-3.5 transition ${
+                        isSelected
+                          ? "border-[#004389] bg-blue-50/70 shadow-sm"
+                          : "border-slate-200 bg-white hover:border-[#004389]/40"
+                      }`}
+                    >
+                      {isRenaming ? (
+                        <form onSubmit={handleSaveRenameClass} className="space-y-2">
+                          <input
+                            type="text"
+                            required
+                            value={renamingClass.newName}
+                            onChange={(e) =>
+                              setRenamingClass({ ...renamingClass, newName: e.target.value })
+                            }
+                            className="input-field py-1.5 text-xs font-bold"
+                          />
+                          <input
+                            type="text"
+                            value={renamingClass.academicYear}
+                            onChange={(e) =>
+                              setRenamingClass({ ...renamingClass, academicYear: e.target.value })
+                            }
+                            className="input-field py-1.5 text-xs"
+                          />
+                          <div className="flex gap-1.5">
+                            <button type="submit" className="btn-primary py-1 text-[11px]">
+                              <Save className="h-3 w-3" />
+                              Lưu tên lớp
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setRenamingClass(null)}
+                              className="btn-outline py-1 text-[11px]"
+                            >
+                              Hủy
+                            </button>
+                          </div>
+                        </form>
+                      ) : (
+                        <>
+                          <div className="flex items-start justify-between gap-2">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setClassFilter(isSelected ? "all" : cls.name)
+                              }
+                              className="text-left"
+                            >
+                              <p className="text-sm font-extrabold text-[#004389]">{cls.name}</p>
+                              <p className="text-[11px] text-slate-500">{cls.academicYear}</p>
+                            </button>
+                            <span className="rounded-full bg-[#004389] px-2.5 py-0.5 text-xs font-extrabold text-white">
+                              {cls.studentCount} SV
+                            </span>
+                          </div>
+                          <div className="mt-2.5 flex items-center justify-between border-t border-slate-100 pt-2">
+                            <button
+                              type="button"
+                              onClick={() => setClassFilter(isSelected ? "all" : cls.name)}
+                              className="text-[11px] font-bold text-[#004389] hover:underline"
+                            >
+                              {isSelected ? "✓ Đang lọc lớp này" : "Xem SV lớp này"}
+                            </button>
+                            <div className="flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setRenamingClass({
+                                    oldName: cls.name,
+                                    newName: cls.name,
+                                    academicYear: cls.academicYear,
+                                  })
+                                }
+                                title="Đổi tên lớp"
+                                className="rounded p-1 text-slate-400 hover:bg-blue-50 hover:text-[#004389]"
+                              >
+                                <Pencil className="h-3.5 w-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteClassroom(cls.name)}
+                                title={
+                                  cls.studentCount > 0
+                                    ? "Chỉ xóa được khi lớp trống (0 SV)"
+                                    : "Xóa lớp trống"
+                                }
+                                className={`rounded p-1 ${
+                                  cls.studentCount > 0
+                                    ? "cursor-not-allowed text-slate-300"
+                                    : "text-slate-400 hover:bg-red-50 hover:text-[#C8102E]"
+                                }`}
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* ADD SINGLE STUDENT FORM */}
             <form
               onSubmit={handleAddSingleStudent}
               className="card-surface grid gap-3 p-5 md:grid-cols-4 md:items-end"
@@ -1451,13 +1827,21 @@ export function LecturerPortal({
                 />
               </div>
               <div>
-                <label className="mb-1 block text-xs font-bold text-slate-600">Lớp</label>
+                <label className="mb-1 block text-xs font-bold text-slate-600">Lớp học</label>
                 <input
                   type="text"
+                  list="ctump-classes-datalist"
+                  required
                   value={newStClass}
                   onChange={(e) => setNewStClass(e.target.value)}
+                  placeholder="Chọn hoặc nhập tên lớp..."
                   className="input-field"
                 />
+                <datalist id="ctump-classes-datalist">
+                  {classes.map((c) => (
+                    <option key={c} value={c} />
+                  ))}
+                </datalist>
               </div>
               <button type="submit" className="btn-primary h-[42px]">
                 <UserPlus className="h-4 w-4" />
@@ -1473,7 +1857,7 @@ export function LecturerPortal({
 
             <div className="card-surface overflow-hidden">
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 p-4">
-                <div className="relative flex-1 min-w-[240px]">
+                <div className="relative flex-1 min-w-[220px]">
                   <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
                   <input
                     type="text"
@@ -1483,23 +1867,35 @@ export function LecturerPortal({
                     className="input-field pl-10"
                   />
                 </div>
+                <select
+                  value={classFilter}
+                  onChange={(e) => setClassFilter(e.target.value)}
+                  className="input-field w-auto text-xs font-bold"
+                >
+                  <option value="all">Tất cả các lớp ({students.length} hiển thị)</option>
+                  {classes.map((c) => (
+                    <option key={c} value={c}>
+                      Lớp {c}
+                    </option>
+                  ))}
+                </select>
                 <button
                   type="button"
                   onClick={() => setActiveView("students_import")}
                   className="btn-outline py-2 text-xs"
                 >
                   <Upload className="h-4 w-4 text-[#004389]" />
-                  Import hàng loạt
+                  Import Excel lớp mới
                 </button>
               </div>
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-sm">
                   <thead className="bg-slate-50 text-xs font-bold uppercase text-slate-500">
                     <tr>
-                      <th className="px-4 py-3">Sinh viên</th>
+                      <th className="px-4 py-3">Học viên / Sinh viên</th>
                       <th className="px-4 py-3">Lớp</th>
                       <th className="px-4 py-3">Trạng thái mật khẩu</th>
-                      <th className="px-4 py-3 text-right">Thao tác</th>
+                      <th className="px-4 py-3 text-right">Chỉnh sửa / Xóa</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
@@ -1507,24 +1903,47 @@ export function LecturerPortal({
                       <tr key={st.id} className="hover:bg-slate-50/70">
                         <td className="px-4 py-3">
                           <p className="font-bold text-slate-800">{st.fullName}</p>
-                          <p className="font-mono text-xs text-slate-500">{st.email}</p>
+                          <p className="font-mono text-xs text-slate-500">
+                            {st.studentCode} · {st.email}
+                          </p>
                         </td>
-                        <td className="px-4 py-3 text-xs font-semibold text-slate-600">
-                          {st.className}
+                        <td className="px-4 py-3">
+                          <span className="rounded-full bg-blue-50 px-2.5 py-0.5 text-xs font-bold text-[#004389]">
+                            {st.className}
+                          </span>
                         </td>
                         <td className="px-4 py-3 text-xs font-bold">
                           {st.mustChangePassword ? (
                             <span className="rounded-full bg-amber-50 px-2.5 py-1 text-amber-700">
-                              Đang dùng mặc định (123456)
+                              Đang dùng mặc định / chờ đổi
                             </span>
                           ) : (
                             <span className="rounded-full bg-emerald-50 px-2.5 py-1 text-emerald-700">
-                              ✓ Đã đổi &amp; mã hóa riêng
+                              ✓ Đã đổi &amp; mã hóa scrypt
                             </span>
                           )}
                         </td>
                         <td className="px-4 py-3 text-right">
-                          <div className="inline-flex items-center gap-1.5">
+                          <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditStudentErr(null);
+                                setEditingStudent({
+                                  id: st.id,
+                                  fullName: st.fullName,
+                                  studentCode: st.studentCode,
+                                  email: st.email,
+                                  className: st.className,
+                                  newPassword: "",
+                                  mustChangePassword: false,
+                                });
+                              }}
+                              className="inline-flex items-center gap-1 rounded-lg border border-[#004389]/30 bg-blue-50/60 px-2.5 py-1 text-xs font-bold text-[#004389] hover:bg-[#004389] hover:text-white"
+                            >
+                              <Pencil className="h-3.5 w-3.5" />
+                              Sửa
+                            </button>
                             <button
                               type="button"
                               onClick={() => handleResetStudentPassword(st.id, st.email)}
@@ -1535,10 +1954,14 @@ export function LecturerPortal({
                             </button>
                             <button
                               type="button"
-                              onClick={() => handleDeleteStudent(st.id, st.email)}
-                              className="rounded-lg p-1.5 text-slate-400 hover:bg-red-50 hover:text-[#C8102E]"
+                              onClick={() =>
+                                handleDeleteStudent(st.id, st.fullName, st.email)
+                              }
+                              title="Xóa tài khoản sinh viên"
+                              className="inline-flex items-center gap-1 rounded-lg border border-red-200 px-2 py-1 text-xs font-semibold text-[#C8102E] hover:bg-red-50"
                             >
-                              <Trash2 className="h-4 w-4" />
+                              <Trash2 className="h-3.5 w-3.5" />
+                              Xóa
                             </button>
                           </div>
                         </td>
@@ -1548,6 +1971,152 @@ export function LecturerPortal({
                 </table>
               </div>
             </div>
+
+            {/* EDIT STUDENT MODAL (NAME, PASSWORD, CLASS, CODE, EMAIL) */}
+            {editingStudent && (
+              <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-sm">
+                <form
+                  onSubmit={handleSaveStudentEdit}
+                  className="w-full max-w-lg rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl"
+                >
+                  <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+                    <h4 className="flex items-center gap-2 text-base font-extrabold text-[#004389]">
+                      <Pencil className="h-4 w-4 text-[#C8102E]" />
+                      Chỉnh sửa thông tin Học viên / Sinh viên
+                    </h4>
+                    <button
+                      type="button"
+                      onClick={() => setEditingStudent(null)}
+                      className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                    >
+                      <X className="h-5 w-5" />
+                    </button>
+                  </div>
+
+                  <div className="mt-4 space-y-3.5">
+                    <div>
+                      <label className="mb-1 block text-xs font-bold text-slate-700">
+                        Họ và tên học viên / sinh viên *
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        value={editingStudent.fullName}
+                        onChange={(e) =>
+                          setEditingStudent({ ...editingStudent, fullName: e.target.value })
+                        }
+                        className="input-field"
+                      />
+                    </div>
+
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      <div>
+                        <label className="mb-1 block text-xs font-bold text-slate-700">
+                          Mã số sinh viên (MSSV)
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          value={editingStudent.studentCode}
+                          onChange={(e) =>
+                            setEditingStudent({
+                              ...editingStudent,
+                              studentCode: e.target.value.toUpperCase(),
+                            })
+                          }
+                          className="input-field font-mono"
+                        />
+                      </div>
+                      <div>
+                        <label className="mb-1 block text-xs font-bold text-slate-700">
+                          Lớp học *
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          list="ctump-classes-datalist"
+                          value={editingStudent.className}
+                          onChange={(e) =>
+                            setEditingStudent({ ...editingStudent, className: e.target.value })
+                          }
+                          className="input-field"
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="mb-1 block text-xs font-bold text-slate-700">
+                        Email đăng nhập (@student.ctump.edu.vn) *
+                      </label>
+                      <input
+                        type="email"
+                        required
+                        value={editingStudent.email}
+                        onChange={(e) =>
+                          setEditingStudent({ ...editingStudent, email: e.target.value })
+                        }
+                        className="input-field font-mono text-xs"
+                      />
+                    </div>
+
+                    <div className="rounded-xl border border-amber-200 bg-amber-50/60 p-3.5">
+                      <label className="mb-1 block text-xs font-bold text-[#004389]">
+                        <KeyRound className="mr-1 inline h-3.5 w-3.5 text-[#C8102E]" />
+                        Đặt mật khẩu mới (để trống nếu giữ nguyên mật khẩu cũ)
+                      </label>
+                      <input
+                        type="text"
+                        minLength={6}
+                        value={editingStudent.newPassword}
+                        onChange={(e) =>
+                          setEditingStudent({ ...editingStudent, newPassword: e.target.value })
+                        }
+                        placeholder="Nhập mật khẩu mới (tối thiểu 6 ký tự, tự động băm scrypt)..."
+                        className="input-field bg-white text-xs"
+                      />
+                      <label className="mt-2 flex cursor-pointer items-center gap-2 text-xs font-semibold text-slate-700">
+                        <input
+                          type="checkbox"
+                          checked={editingStudent.mustChangePassword}
+                          onChange={(e) =>
+                            setEditingStudent({
+                              ...editingStudent,
+                              mustChangePassword: e.target.checked,
+                            })
+                          }
+                          className="h-3.5 w-3.5 accent-[#004389]"
+                        />
+                        Yêu cầu sinh viên tự đổi lại mật khẩu ở lần đăng nhập kế tiếp
+                      </label>
+                    </div>
+
+                    {editStudentErr && (
+                      <div className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-bold text-[#C8102E]">
+                        {editStudentErr}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="mt-5 flex justify-end gap-2 border-t border-slate-100 pt-4">
+                    <button
+                      type="button"
+                      onClick={() => setEditingStudent(null)}
+                      className="btn-outline"
+                    >
+                      Hủy bỏ
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={savingStudentEdit}
+                      className="btn-crimson"
+                    >
+                      <Save className="h-4 w-4" />
+                      {savingStudentEdit ? "Đang lưu..." : "Lưu thay đổi"}
+                    </button>
+                  </div>
+                </form>
+              </div>
+            )}
           </div>
         )}
 
@@ -1581,6 +2150,26 @@ export function LecturerPortal({
                 <strong>123456</strong> (mã hóa scrypt) và sẵn sàng dùng cho Trò chơi trên lớp &amp;
                 Phòng thi 400 sinh viên.
               </p>
+
+              <div>
+                <label className="mb-1 block text-xs font-bold text-slate-700">
+                  Gán sinh viên vào lớp (giữ nguyên toàn bộ lớp cũ)
+                </label>
+                <select
+                  value={uploadTargetClass}
+                  onChange={(e) => setUploadTargetClass(e.target.value)}
+                  className="input-field py-2 text-xs font-bold"
+                >
+                  <option value="auto">
+                    Tự động đọc theo cột &quot;Lớp&quot; trong tệp Excel/CSV
+                  </option>
+                  {classes.map((c) => (
+                    <option key={c} value={c}>
+                      Gán tất cả vào lớp: {c}
+                    </option>
+                  ))}
+                </select>
+              </div>
 
               <input
                 type="file"

@@ -19,6 +19,14 @@ CREATE TABLE IF NOT EXISTS users (
   last_seen_at TIMESTAMPTZ
 );
 
+CREATE TABLE IF NOT EXISTS classrooms (
+  id TEXT PRIMARY KEY,
+  name TEXT UNIQUE NOT NULL,
+  academic_year TEXT NOT NULL DEFAULT '2026 - 2027',
+  description TEXT NOT NULL DEFAULT '',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
 CREATE TABLE IF NOT EXISTS lessons (
   id TEXT PRIMARY KEY,
   title TEXT NOT NULL,
@@ -34,6 +42,7 @@ CREATE TABLE IF NOT EXISTS lessons (
   attendance_points NUMERIC(6,2) NOT NULL DEFAULT 10,
   penalty_points NUMERIC(6,2) NOT NULL DEFAULT 2,
   default_timeout_seconds INTEGER NOT NULL DEFAULT 8,
+  target_class TEXT NOT NULL DEFAULT 'all',
   published BOOLEAN NOT NULL DEFAULT TRUE,
   created_by TEXT NOT NULL,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -149,6 +158,7 @@ CREATE TABLE IF NOT EXISTS exams (
   max_away_warnings INTEGER NOT NULL DEFAULT 3,
   auto_submit_on_max_warnings BOOLEAN NOT NULL DEFAULT FALSE,
   status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('draft', 'open', 'closed')),
+  target_class TEXT NOT NULL DEFAULT 'all',
   access_code TEXT NOT NULL DEFAULT '',
   questions JSONB NOT NULL DEFAULT '[]'::jsonb,
   created_by TEXT NOT NULL,

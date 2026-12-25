@@ -21,6 +21,7 @@ export async function POST(request: Request) {
 
     const formData = await request.formData();
     const file = formData.get("file") as File | null;
+    const overrideClassName = String(formData.get("overrideClassName") || "").trim();
     if (!file || file.size === 0) {
       return NextResponse.json(
         { error: "Vui lòng chọn tệp danh sách sinh viên (.xlsx hoặc .csv)." },
@@ -77,12 +78,17 @@ export async function POST(request: Request) {
         skipped.push({ email, reason: "Đã tồn tại trong hệ thống" });
         continue;
       }
+      const targetClassName =
+        overrideClassName && overrideClassName !== "auto"
+          ? overrideClassName
+          : row.className;
+      await db.ensureClassroomExists(targetClassName);
       await db.createUser({
         id: generateId("usr"),
         email,
         fullName: row.fullName,
         studentCode: row.studentCode,
-        className: row.className,
+        className: targetClassName,
         role: "student",
         passwordHash: hashPassword(DEFAULT_STUDENT_PASSWORD),
         mustChangePassword: true,
