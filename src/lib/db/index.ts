@@ -2000,7 +2000,20 @@ export const db = {
 
   async updateSettings(patch: Partial<SystemSettings>): Promise<SystemSettings> {
     const current = await this.getSettings();
-    const next: SystemSettings = { ...current, ...patch };
+    const cleanPatch = Object.fromEntries(
+      Object.entries(patch).filter(([, v]) => v !== undefined)
+    ) as Partial<SystemSettings>;
+    const next: SystemSettings = {
+      ...current,
+      ...cleanPatch,
+      courseName: cleanPatch.courseName || current.courseName || "Pháp luật Đại cương",
+      academicYear: cleanPatch.academicYear || current.academicYear || "2026 - 2027",
+      semester: cleanPatch.semester || current.semester || "Học kỳ 1",
+      defaultPenaltyPoints:
+        cleanPatch.defaultPenaltyPoints ?? current.defaultPenaltyPoints ?? 2,
+      defaultQuestionTimeSeconds:
+        cleanPatch.defaultQuestionTimeSeconds ?? current.defaultQuestionTimeSeconds ?? 8,
+    };
     if (USE_POSTGRES) {
       await ensurePgSchema();
       await getPgPool().query(
