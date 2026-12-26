@@ -1626,13 +1626,7 @@ export const db = {
       await pool.query(
         `INSERT INTO attempts (id, student_id, lesson_id, question_id, selected_option_index, is_correct, status, score_delta, response_time_ms, answered_at)
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
-         ON CONFLICT (student_id, question_id)
-         DO UPDATE SET selected_option_index = EXCLUDED.selected_option_index,
-                       is_correct = EXCLUDED.is_correct,
-                       status = EXCLUDED.status,
-                       score_delta = EXCLUDED.score_delta,
-                       response_time_ms = EXCLUDED.response_time_ms,
-                       answered_at = EXCLUDED.answered_at`,
+         ON CONFLICT (student_id, question_id) DO NOTHING`,
         [
           attempt.id,
           attempt.studentId,
@@ -1692,7 +1686,7 @@ export const db = {
           calc.updatedAt,
         ]
       );
-      return { attempt, progress: calc };
+      return { attempt: lessonAttempts.find(a => a.questionId === attempt.questionId) ?? attempt, progress: calc };
     }
 
     return withLocalWrite((store) => {
@@ -1700,7 +1694,7 @@ export const db = {
         (a) => a.studentId === attempt.studentId && a.questionId === attempt.questionId
       );
       if (existingIdx >= 0) {
-        store.attempts[existingIdx] = attempt;
+        attempt = store.attempts[existingIdx];
       } else {
         store.attempts.push(attempt);
       }
