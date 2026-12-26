@@ -464,7 +464,31 @@ export function LecturerPortal({
         if (formAvailableUntil) fd.set("availableUntil", new Date(formAvailableUntil).toISOString());
         fd.set("pptxFile", formPptxFile);
         fd.set("questions", JSON.stringify(validQs));
-        res = await fetch("/api/lessons", { method: "POST", body: fd });
+        const step = 3 * 1024 * 1024;
+        const size = formPptxFile.size;
+        if (!size || size > 15 * 1024 * 1024) {
+          setLessonFeedback({type:"err",text:"Tệp phải có dữ liệu và không quá 15 MB."});
+          return;
+        }
+        if (size > step) {
+          fd.set("uploadId", crypto.randomUUID());
+          fd.set("fileSize", String(size));
+        }
+        let response: Response;
+        let offset = 0;
+        do {
+          const part = offset / step;
+          fd.set("part", String(part));
+          fd.set("pptxFile", formPptxFile.slice(offset, offset + step), formPptxFile.name);
+          response = await fetch("/api/lessons", { method: "POST", body: fd });
+          offset += step;
+          if (!response.ok || offset >= size) break;
+          if (response.status !== 200 || (await response.json()).received !== part) {
+            setLessonFeedback({type:"err",text:"Máy chủ chưa xác nhận phần tệp. Kiểm tra danh sách trước khi thử lại."});
+            return;
+          }
+        } while (offset < size);
+        res = response;
       } else {
         res = await fetch("/api/lessons", {
           method: "POST",
@@ -486,7 +510,11 @@ export function LecturerPortal({
         });
       }
 
-      const data = await res.json();
+      const data = await res.json().catch(() => null);
+      if (!data) {
+        setLessonFeedback({type:"err",text:res.status === 413 ? "Máy chủ từ chối do vượt dung lượng (413)." : "Phản hồi không hợp lệ (HTTP " + res.status + "). Hãy kiểm tra danh sách học liệu."});
+        return;
+      }
       if (!res.ok) {
         setLessonFeedback({ type: "err", text: data.error || "Không thể tạo bài giảng." });
       } else {
