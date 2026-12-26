@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
-import { db, generateId, getLessonScheduleStatus, isAllowedForClass } from "@/lib/db";
+import { encryptField, decryptField } from "@/lib/security";
+import { getPgPool, db, generateId, getLessonScheduleStatus, isAllowedForClass } from "@/lib/db";
 import { parsePptxBuffer } from "@/lib/pptx-parser";
 import { extractYouTubeId, getSessionFromCookies } from "@/lib/security";
 import type { Lesson, Question, SlideData } from "@/lib/types";
@@ -94,6 +95,7 @@ export async function GET(request: Request) {
         ...(isLecturer
           ? { ...lesson, pptxFileData: undefined, hasPptxDownload: Boolean(lesson.pptxFileData) }
           : { ...studentSafeLesson, hasPptxDownload: false }),
+        slides: [],
         scheduleStatus: getLessonScheduleStatus(lesson),
         unstudiedStats,
         slideCount: lesson.slides?.length || 0,
@@ -206,7 +208,42 @@ export async function POST(request: Request) {
       const questionsJson = String(formData.get("questions") || "[]");
       rawQuestions = JSON.parse(questionsJson) as IncomingQuestionInput[];
 
-      const file = formData.get("pptxFile") as File | null;
+      let file = formData.get("pptxFile") as File | null;
+      const upload = String(formData.get("uploadId") || "");
+      if (upload && type === "pptx") {
+        const size = Number(formData.get("fileSize"));
+        const partSize = 3 * 1024 * 1024;
+        const count = Math.ceil(size / partSize);
+        const index = Number(formData.get("part"));
+        if (!/^[a-f0-9-]{36}$/i.test(upload) || !Number.isSafeInteger(size) ||
+            size < 1 || size > 15 * 1024 * 1024 || !Number.isInteger(index) ||
+            index < 0 || index >= count || !file?.name?.toLowerCase().endsWith(".pptx") ||
+            file.size !== Math.min(partSize, size - index * partSize)) {
+          return NextResponse.json({error: "Phần tệp không hợp lệ."}, {status: 400});
+        }
+        if (!process.env.DATABASE_URL) {
+          return NextResponse.json({error: "Cần PostgreSQL để tải tệp lớn theo từng phần."}, {status: 503});
+        }
+        const pool = getPgPool();
+        await pool.query(`CREATE TABLE IF NOT EXISTS lesson_upload_parts (
+          owner_id text, upload_id text, part int, payload text NOT NULL,
+          created_at timestamptz DEFAULT now(), PRIMARY KEY(owner_id,upload_id,part))`);
+        await pool.query("DELETE FROM lesson_upload_parts WHERE created_at < now() - interval '1 hour'");
+        const key = [session.userId, upload];
+        await pool.query(`INSERT INTO lesson_upload_parts(owner_id,upload_id,part,payload)
+          VALUES ($1,$2,$3,$4) ON CONFLICT(owner_id,upload_id,part)
+          DO UPDATE SET payload=EXCLUDED.payload, created_at=now()`,
+          [...key,index,encryptField(Buffer.from(await file.arrayBuffer()).toString("base64"))]);
+        if (index < count - 1) return NextResponse.json({received:index});
+        const { rows } = await pool.query(
+          "DELETE FROM lesson_upload_parts WHERE owner_id=$1 AND upload_id=$2 RETURNING part,payload",key);
+        rows.sort((a,b)=>a.part-b.part);
+        if (rows.length !== count || rows.some((row,i)=>row.part !== i)) {
+          return NextResponse.json({error:"Thiếu phần tệp. Vui lòng tải lại."},{status:409});
+        }
+        file = new File(rows.map(row=>new Uint8Array(Buffer.from(decryptField(row.payload),"base64"))), file.name);
+        if (file.size !== size) return NextResponse.json({error:"Sai dung lượng tệp."},{status:400});
+      }
       if (type === "pptx" && file && file.size > 0) {
         if (!file.name.toLowerCase().endsWith(".pptx")) {
           return NextResponse.json(
@@ -344,7 +381,7 @@ export async function POST(request: Request) {
     return NextResponse.json(
       {
         ok: true,
-        lesson: { ...lesson, pptxFileData: undefined, slideCount: slides.length },
+        lesson: { ...lesson, slides: [], pptxFileData: undefined, slideCount: slides.length },
         questions,
       },
       { status: 201 }
