@@ -2056,7 +2056,7 @@ export const db = {
     if (USE_POSTGRES) {
       await ensurePgSchema();
       const { rows } = await getPgPool().query(
-        "SELECT * FROM classroom_games ORDER BY created_at DESC"
+        "SELECT * FROM classroom_games WHERE id NOT LIKE 'law-%' ORDER BY created_at DESC"
       );
       return rows.map(mapPgGame);
     }

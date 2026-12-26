@@ -8,11 +8,17 @@ import type {
   SlideTextRun,
 } from "./types";
 
+let sequence=0;
 const xmlParser = new XMLParser({
   ignoreAttributes: false,
   attributeNamePrefix: "@_",
   removeNSPrefix: true,
   trimValues: false,
+  parseTagValue: false,
+  updateTag(tag:string,_path:string,attrs:Record<string,string>){
+    if(['sp','pic','graphicFrame'].includes(tag))attrs['@_layer']=String(++sequence)
+    return tag
+  },
 });
 
 const DEFAULT_THEME_COLORS: Record<string, string> = {
@@ -330,7 +336,7 @@ function extractRichParagraphs(
 
       const rPr = (r.rPr as Record<string, unknown> | undefined) || defRPr;
       const szRaw = rPr?.["@_sz"] ?? defRPr?.["@_sz"];
-      const fontSizePt = szRaw ? Math.max(8, Math.min(72, Number(szRaw) / 100)) : defaultFontByPh;
+      const fontSizePt = szRaw ? Math.max(1, Math.min(250, Number(szRaw) / 100)) : defaultFontByPh;
       const bold =
         rPr?.["@_b"] === "1" ||
         rPr?.["@_b"] === 1 ||
@@ -345,6 +351,7 @@ function extractRichParagraphs(
 
       runs.push({
         text: rawText,
+        face: String((rPr?.latin as Record<string,unknown>)?.["@_typeface"]||'').replace(/[^\p{L}\p{N} .-]/gu,'').slice(0,80),
         bold: bold || undefined,
         italic: italic || undefined,
         underline: underline || undefined,
@@ -467,7 +474,7 @@ export async function parsePptxBuffer(buffer: Uint8Array, fallbackTitle: string)
       return null;
     }
     const imgBuf = await mediaFile.async("uint8array");
-    if (imgBuf.length > 650_000) {
+    if (imgBuf.length > 2_900_000) {
       mediaCache.set(normalizedPath, null);
       return null;
     }
@@ -500,7 +507,7 @@ export async function parsePptxBuffer(buffer: Uint8Array, fallbackTitle: string)
     }
   }
 
-  const widthPt = 960;
+  const widthPt = Math.max(1,slideSize.cx/12700);
   const heightPt = Math.round((slideSize.cy / slideSize.cx) * widthPt);
   const slides: SlideData[] = [];
 
@@ -508,6 +515,7 @@ export async function parsePptxBuffer(buffer: Uint8Array, fallbackTitle: string)
     const entryPath = slideEntries[i];
     const slideNum = i + 1;
     const xmlStr = await zip.files[entryPath].async("string");
+    sequence=0;
     const parsed = xmlParser.parse(xmlStr) as Record<string, unknown>;
     const sld = parsed.sld as Record<string, unknown> | undefined;
     const cSld = sld?.cSld as Record<string, unknown> | undefined;
@@ -649,7 +657,8 @@ export async function parsePptxBuffer(buffer: Uint8Array, fallbackTitle: string)
             w: Math.round((box.w / slideSize.cx) * 10000) / 100,
             h: Math.round((box.h / slideSize.cy) * 10000) / 100,
             rot: box.rot,
-            zIndex: hasText ? 40 + orderCounter : 10 + orderCounter,
+            zIndex: Number(sp['@_layer'])||orderCounter,
+            inset:['t','r','b','l'].map((side,i)=>Number(bodyPr?.['@_'+side+'Ins']??(i%2?91440:45720))/12700),
             geom,
             fill,
             stroke,
@@ -684,7 +693,8 @@ export async function parsePptxBuffer(buffer: Uint8Array, fallbackTitle: string)
           w: Math.round((box.w / slideSize.cx) * 10000) / 100,
           h: Math.round((box.h / slideSize.cy) * 10000) / 100,
           rot: box.rot,
-          zIndex: 25 + orderCounter,
+          zIndex: Number(pic['@_layer'])||orderCounter,
+          crop:['l','t','r','b'].map(k=>Number((blipFill?.srcRect as Record<string,unknown>)?.['@_'+k]||0)/100000),
           geom,
           imageSrc: uri,
         });
@@ -715,7 +725,7 @@ export async function parsePptxBuffer(buffer: Uint8Array, fallbackTitle: string)
               y: Math.round((box.y / slideSize.cy) * 10000) / 100,
               w: Math.round((box.w / slideSize.cx) * 10000) / 100,
               h: Math.round((box.h / slideSize.cy) * 10000) / 100,
-              zIndex: 35 + orderCounter,
+              zIndex: Number(frame['@_layer'])||orderCounter,
               tableRows,
             });
           }
@@ -770,6 +780,7 @@ export async function parsePptxBuffer(buffer: Uint8Array, fallbackTitle: string)
     const layout: SlideLayoutData | undefined =
       elements.length > 0
         ? {
+            revision:2,
             widthPt,
             heightPt,
             background,
@@ -783,7 +794,7 @@ export async function parsePptxBuffer(buffer: Uint8Array, fallbackTitle: string)
       title,
       bullets: bullets.length > 0 ? bullets : ["(Nội dung trình chiếu trực quan trên slide)"],
       notes: notes || undefined,
-      images: images.length > 0 ? images : undefined,
+      images: !layout && images.length > 0 ? images : undefined,
       layout,
     });
   }

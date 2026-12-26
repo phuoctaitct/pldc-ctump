@@ -40,6 +40,7 @@ import {
 } from "lucide-react";
 import { BrandHeader } from "./BrandHeader";
 import { DropdownMenuBar, type DropdownGroup } from "./DropdownMenuBar";
+import LawRoom from "./LawRoom";
 import { ClassroomGameLecturer } from "./ClassroomGameLecturer";
 import { ExamLecturerManager } from "./ExamLecturerManager";
 import { ClassroomChatPanel } from "./ClassroomChatPanel";
@@ -965,7 +966,7 @@ export function LecturerPortal({
       items: [
         {
           id: "classroom_games",
-          label: "Trò chơi Offline trên lớp (Cộng điểm CC)",
+          label: "Phòng QR & trò chơi trên lớp",
           description: "Vòng quay gọi tên theo danh sách lớp & Đấu trường mã PIN",
           icon: <Gamepad2 className="h-4 w-4" />,
           onSelect: () => setActiveView("classroom_games"),
@@ -1979,7 +1980,7 @@ export function LecturerPortal({
         )}
 
         {/* VIEW: OFFLINE CLASSROOM GAMES */}
-        {activeView === "classroom_games" && (
+        {activeView === "classroom_games" && (<><LawRoom classes={classes} refresh={()=>void loadAttendance()} />
           <ClassroomGameLecturer
             students={students}
             classes={classes}
@@ -1988,7 +1989,7 @@ export function LecturerPortal({
               void loadStudents();
               void loadAttendance();
             }}
-          />
+          /></>
         )}
 
         {/* VIEW: 400-STUDENT EXAM & PROCTOR MONITOR */}

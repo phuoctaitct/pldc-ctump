@@ -6,6 +6,7 @@ import { parsePptxBuffer } from "@/lib/pptx-parser";
 import { extractYouTubeId, getSessionFromCookies } from "@/lib/security";
 import type { Question } from "@/lib/types";
 
+let recent:{key:string;slides:import('@/lib/types').SlideData[]}|undefined
 export async function GET(
   _request: Request,
   context: { params: Promise<{ id: string }> }
@@ -63,30 +64,38 @@ export async function GET(
       }
     }
 
-    // AUTO-UPGRADE legacy uploaded PPTX lessons stored in DB to faithful 16:9 PowerPoint layout
-    if (
-      lesson.type === "pptx" &&
-      lesson.pptxFileData &&
-      lesson.slides.length > 0 &&
-      !lesson.slides.some((s) => Boolean(s.layout))
-    ) {
-      try {
-        const buf = Buffer.from(lesson.pptxFileData, "base64");
-        const upgradedSlides = await parsePptxBuffer(buf, lesson.title);
-        if (upgradedSlides.length > 0 && upgradedSlides.some((s) => Boolean(s.layout))) {
-          const upgradedLesson = {
-            ...lesson,
-            slides: upgradedSlides,
-            updatedAt: new Date().toISOString(),
-          };
-          await db.updateLesson(upgradedLesson);
-          lesson = upgradedLesson;
-        }
-      } catch (upgradeErr) {
-        console.warn("[GET /api/lessons/[id] auto-upgrade PPTX layout skipped]", upgradeErr);
+    // Never rewrite a stored lesson during a student read.
+    if(lesson.type==='pptx'){
+      if(lesson.pptxFileData&&!lesson.slides.some(x=>x.layout?.revision===2)){
+        try{
+          const key=crypto.createHash('sha256').update(lesson.pptxFileData).digest('hex')
+          let slides=recent?.key===key?recent.slides:undefined
+          if(!slides){
+            slides=await parsePptxBuffer(Buffer.from(lesson.pptxFileData,'base64'),lesson.title)
+            recent={key,slides}
+          }
+          if(slides.length===lesson.slides.length&&slides.some(x=>x.layout))lesson={...lesson,slides}
+        }catch{console.warn('PPTX fallback')}
+      }
+      const assets:string[]=[]
+      const lookup=new Map<string,number>()
+      const src=(uri?:string)=>{
+        if(!uri||!uri.startsWith('data:image/'))return uri
+        if(!lookup.has(uri)){lookup.set(uri,assets.length);assets.push(uri)}
+        return '/api/lessons/'+encodeURIComponent(id)+'?media='+lookup.get(uri)
+      }
+      lesson={...lesson,slides:lesson.slides.map(s=>({...s,images:s.images?.map(x=>src(x)!),layout:s.layout?{
+        ...s.layout,backgroundImage:src(s.layout.backgroundImage),
+        elements:s.layout.elements.map(el=>({...el,imageSrc:src(el.imageSrc)}))
+      }:undefined}))}
+      const media=new URL(_request.url).searchParams.get('media')
+      if(media!==null){
+        const uri=assets[Number(media)]
+        const match=uri?.match(/^data:(image\/(?:png|jpeg|gif|webp|svg\+xml));base64,/i)
+        if(!match)return new Response(null,{status:404})
+        return new Response(new Uint8Array(Buffer.from(uri.slice(match[0].length),'base64')),{headers:{'Content-Type':match[1],'Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; sandbox",'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff'}})
       }
     }
-
     const questions = await db.listQuestionsByLesson(id);
     const {
       pptxFileData,

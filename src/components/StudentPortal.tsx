@@ -30,6 +30,7 @@ import { BrandHeader } from "./BrandHeader";
 import { DropdownMenuBar, type DropdownGroup } from "./DropdownMenuBar";
 import { YouTubeInteractivePlayer, type BlindCheckpointHash } from "./YouTubeInteractivePlayer";
 import { PptxLessonViewer } from "./PptxLessonViewer";
+import LawRoom from "./LawRoom";
 import { ClassroomGameStudent } from "./ClassroomGameStudent";
 import { ExamStudentRunner } from "./ExamStudentRunner";
 import { ClassroomChatPanel } from "./ClassroomChatPanel";
@@ -76,6 +77,7 @@ export function StudentPortal({
   onLogout,
 }: StudentPortalProps) {
   const [activeView, setActiveView] = useState<StudentView>("lessons_all");
+  useEffect(()=>{if(location.hash==='#phong-hoc')setActiveView('classroom_games')},[]);
   const [lessons, setLessons] = useState<EnrichedLesson[]>([]);
   const [chapters, setChapters] = useState<string[]>([]);
   const [summary, setSummary] = useState({
@@ -298,7 +300,7 @@ export function StudentPortal({
       items: [
         {
           id: "classroom_games",
-          label: "Trò chơi Offline tại lớp (Cộng điểm CC)",
+          label: "Vào phòng QR & trò chơi trên lớp",
           description: "Nhập mã PIN giảng viên chiếu trên lớp để thi đua nhận điểm thưởng",
           icon: <Gamepad2 className="h-4 w-4" />,
           onSelect: () => {
@@ -826,8 +828,8 @@ export function StudentPortal({
             )}
 
             {/* VIEW: OFFLINE CLASSROOM GAMES */}
-            {activeView === "classroom_games" && (
-              <ClassroomGameStudent onBonusEarned={() => void fetchLessons()} />
+            {activeView === "classroom_games" && (<><LawRoom refresh={()=>void fetchLessons()} />
+              <ClassroomGameStudent onBonusEarned={() => void fetchLessons()} /></>
             )}
 
             {/* VIEW: LOCKDOWN 400-STUDENT ONLINE EXAM */}

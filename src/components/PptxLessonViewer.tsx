@@ -59,13 +59,16 @@ function SlideCanvasElement({ el }: { el: SlideElement }) {
   };
 
   if (el.kind === "image" && el.imageSrc) {
+    const [l,t,r,b]=el.crop||[0,0,0,0]
+    const sx=100/Math.max(.01,1-l-r),sy=100/Math.max(.01,1-t-b)
     return (
       <div style={baseStyle} className="overflow-hidden">
         <img
           src={el.imageSrc}
           alt="Minh họa bài giảng"
           draggable={false}
-          className="h-full w-full object-contain select-none"
+          className="absolute max-w-none select-none"
+          style={{width:sx+'%',height:sy+'%',left:-l*sx+'%',top:-t*sy+'%',objectFit:'fill'}}
         />
       </div>
     );
@@ -146,19 +149,19 @@ function SlideCanvasElement({ el }: { el: SlideElement }) {
           display: "flex",
           flexDirection: "column",
           justifyContent,
-          padding: hasFillOrStroke ? "6px 10px" : "2px 4px",
+          padding:el.inset?.map(n=>n+'px').join(' ')||(hasFillOrStroke?'3.6px 7.2px':'0px'),
           overflow: "hidden",
         }}
       >
         {el.paragraphs && el.paragraphs.length > 0 && (
-          <div className="space-y-1">
+          <div style={{fontSize:0}}>
             {el.paragraphs.map((p, pIdx) => (
               <div
                 key={pIdx}
                 style={{
                   textAlign: p.align || "left",
                   paddingLeft: p.level ? `${p.level * 18}px` : undefined,
-                  lineHeight: 1.32,
+                  lineHeight: 1.15, whiteSpace:'pre-wrap',fontSize:(p.runs[0]?.fontSizePt||14)+'px',
                 }}
                 className="flex items-start gap-1.5 break-words"
               >
@@ -166,7 +169,7 @@ function SlideCanvasElement({ el }: { el: SlideElement }) {
                   <span
                     style={{
                       color: p.runs[0]?.color || "#004389",
-                      fontSize: `${Math.max(11, Math.min(44, p.runs[0]?.fontSizePt || 14))}px`,
+                      fontSize: `${p.runs[0]?.fontSizePt || 14}px`,
                     }}
                     className="shrink-0 leading-[1.32]"
                   >
@@ -178,7 +181,8 @@ function SlideCanvasElement({ el }: { el: SlideElement }) {
                     <span
                       key={rIdx}
                       style={{
-                        fontSize: `${Math.max(10, Math.min(54, r.fontSizePt || 14))}px`,
+                        fontSize:(r.fontSizePt||14)+'px',
+                        fontFamily:r.face?'"'+r.face+'", Calibri, Arial, sans-serif':undefined,
                         fontWeight: r.bold ? 700 : 400,
                         fontStyle: r.italic ? "italic" : "normal",
                         textDecoration: r.underline ? "underline" : "none",
@@ -691,7 +695,7 @@ export function PptxLessonViewer({
                       backgroundPosition: bgImg ? "center" : undefined,
                       position: "relative" as const,
                       overflow: "hidden" as const,
-                      fontFamily: '"Segoe UI", "Inter", "Be Vietnam Pro", Arial, sans-serif',
+                      fontFamily: 'Calibri, Arial, sans-serif',
                     };
                   })()}
                 >

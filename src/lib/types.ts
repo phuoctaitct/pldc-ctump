@@ -27,6 +27,7 @@ export interface Classroom {
 }
 
 export interface SlideTextRun {
+  face?:string;
   text: string;
   bold?: boolean;
   italic?: boolean;
@@ -43,6 +44,8 @@ export interface SlideParagraph {
 }
 
 export interface SlideElement {
+  inset?:number[];
+  crop?:number[];
   kind: "shape" | "image" | "table";
   x: number; // % 0..100 of slide width
   y: number; // % 0..100 of slide height
@@ -69,6 +72,7 @@ export interface SlideElement {
 }
 
 export interface SlideLayoutData {
+  revision?:number;
   widthPt: number; // e.g. 960
   heightPt: number; // e.g. 540 (16:9) or 720 (4:3)
   background?: string; // CSS color or gradient
