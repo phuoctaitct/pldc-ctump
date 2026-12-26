@@ -165,6 +165,10 @@ export async function POST(request: Request) {
       );
     }
 
+    const lecturer = await db.findUserById(session.userId);
+    if (lecturer?.role !== "lecturer" || lecturer.mustChangePassword) {
+      return NextResponse.json({error:"Vui lòng kiểm tra tài khoản giảng viên."},{status:403});
+    }
     const contentType = request.headers.get("content-type") || "";
     let title = "";
     let chapter = "Chương 1";
@@ -389,7 +393,7 @@ export async function POST(request: Request) {
   } catch (err) {
     console.error("[POST /api/lessons]", err);
     return NextResponse.json(
-      { error: err instanceof Error ? err.message : "Không thể tạo bài giảng mới." },
+      { error: "Không thể lưu bài giảng. Vui lòng kiểm tra tệp và nhật ký máy chủ." },
       { status: 500 }
     );
   }
