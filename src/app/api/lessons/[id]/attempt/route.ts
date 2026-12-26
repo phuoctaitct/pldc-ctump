@@ -58,17 +58,25 @@ export async function POST(
       return NextResponse.json({ error: "Câu hỏi không tồn tại trong bài giảng này." }, { status: 404 });
     }
 
-    if (!Number.isFinite(responseTimeMs) || responseTimeMs > 2147483647 ||
-        (selectedOptionIndex !== null && (!Number.isInteger(selectedOptionIndex) ||
-         selectedOptionIndex < 0 || selectedOptionIndex >= question.options.length))) {
-      return NextResponse.json({error:"Dữ liệu trả lời không hợp lệ."},{status:400});
+    if (
+      !Number.isFinite(responseTimeMs) ||
+      responseTimeMs > 2147483647 ||
+      (selectedOptionIndex !== null &&
+        (!Number.isInteger(selectedOptionIndex) ||
+          selectedOptionIndex < 0 ||
+          selectedOptionIndex >= question.options.length))
+    ) {
+      return NextResponse.json({ error: "Dữ liệu trả lời không hợp lệ." }, { status: 400 });
     }
 
     // Prevent re-answering to manipulate attendance scores
     const existingAttempts = await db.listStudentAttempts(session.userId, lessonId);
     const already = existingAttempts.find((a) => a.questionId === questionId);
     if (body.practice === true && !already) {
-      return NextResponse.json({error:"Cần hoàn thành câu hỏi trước khi luyện tập."},{status:409});
+      return NextResponse.json(
+        { error: "Cần hoàn thành câu hỏi trước khi luyện tập." },
+        { status: 409 }
+      );
     }
     if (already) {
       const progress = await db.getStudentLessonProgress(session.userId, lessonId);
@@ -80,6 +88,25 @@ export async function POST(
         explanation: question.explanation || "",
         progress,
       });
+    }
+
+    // Strict chronological order for YouTube video checkpoints (prevents out-of-order API submission)
+    if (lesson.type === "youtube" && question.triggerTimeSeconds !== null) {
+      const allLessonQuestions = await db.listQuestionsByLesson(lessonId);
+      const answeredIds = new Set(existingAttempts.map((a) => a.questionId));
+      const earlierUnanswered = allLessonQuestions.find(
+        (q) =>
+          q.id !== question.id &&
+          q.triggerTimeSeconds !== null &&
+          q.triggerTimeSeconds < (question.triggerTimeSeconds ?? 0) &&
+          !answeredIds.has(q.id)
+      );
+      if (earlierUnanswered) {
+        return NextResponse.json(
+          { error: "Vui lòng hoàn thành câu hỏi trước đó trong video." },
+          { status: 403 }
+        );
+      }
     }
 
     let status: AttemptStatus;

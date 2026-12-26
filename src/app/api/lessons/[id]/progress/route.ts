@@ -27,9 +27,26 @@ export async function POST(
     }
     const body = await request.json();
 
+    let safeWatchedSeconds =
+      body.watchedSeconds !== undefined ? Math.max(0, Math.floor(Number(body.watchedSeconds) || 0)) : undefined;
+
+    // Anti-tamper: never allow a forged progress POST to record watchedSeconds past an unanswered video checkpoint
+    if (lesson.type === "youtube" && safeWatchedSeconds !== undefined) {
+      const [allQuestions, myAttempts] = await Promise.all([
+        db.listQuestionsByLesson(id),
+        db.listStudentAttempts(session.userId, id),
+      ]);
+      const answeredIds = new Set(myAttempts.map((a) => a.questionId));
+      const earliestUnanswered = allQuestions
+        .filter((q) => q.triggerTimeSeconds !== null && !answeredIds.has(q.id))
+        .sort((a, b) => (a.triggerTimeSeconds ?? 0) - (b.triggerTimeSeconds ?? 0))[0];
+      if (earliestUnanswered && earliestUnanswered.triggerTimeSeconds !== null) {
+        safeWatchedSeconds = Math.min(safeWatchedSeconds, Math.max(0, earliestUnanswered.triggerTimeSeconds - 1));
+      }
+    }
+
     const progress = await db.updateContentProgress(session.userId, id, {
-      watchedSeconds:
-        body.watchedSeconds !== undefined ? Number(body.watchedSeconds) : undefined,
+      watchedSeconds: safeWatchedSeconds,
       viewedSlides: Array.isArray(body.viewedSlides)
         ? body.viewedSlides.map(Number)
         : undefined,

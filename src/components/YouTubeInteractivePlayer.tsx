@@ -13,11 +13,13 @@ import {
   PlayCircle,
   RotateCcw,
   ShieldAlert,
+  ShieldCheck,
   Timer,
   Volume2,
   VolumeX,
   XCircle,
 } from "lucide-react";
+import { hashCheckpointSecond } from "@/lib/checkpoint-hash";
 import type { Attempt, Lesson, LessonProgress, Question } from "@/lib/types";
 
 declare global {
@@ -59,9 +61,16 @@ interface YTPlayerInstance {
   destroy: () => void;
 }
 
+export interface BlindCheckpointHash {
+  questionId: string;
+  salt: string;
+  hash: string;
+}
+
 interface YouTubeInteractivePlayerProps {
   lesson: Lesson;
-  questions: Question[];
+  checkpointHashes?: BlindCheckpointHash[];
+  totalQuestionCount?: number;
   initialAttempts: Attempt[];
   initialProgress: LessonProgress | null;
   studentWatermark?: string;
@@ -77,7 +86,8 @@ function formatSeconds(sec: number): string {
 
 export function YouTubeInteractivePlayer({
   lesson,
-  questions,
+  checkpointHashes = [],
+  totalQuestionCount,
   initialAttempts,
   initialProgress,
   studentWatermark,
@@ -89,6 +99,11 @@ export function YouTubeInteractivePlayer({
   const pollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const questionStartMsRef = useRef<number>(0);
 
+  // Strict anti-forward-seek tracking: student may ONLY seek backward <= maxWatchedSecRef!
+  const maxWatchedSecRef = useRef<number>(Math.max(0, initialProgress?.watchedSeconds || 0));
+  const lastCheckedSecRef = useRef<number>(-1);
+  const fetchingCheckpointRef = useRef<boolean>(false);
+
   const [playerReady, setPlayerReady] = useState(false);
   const [isPlaying, setIsPlaying] = useState(false);
   const [hasStartedOnce, setHasStartedOnce] = useState(false);
@@ -97,10 +112,14 @@ export function YouTubeInteractivePlayer({
   const [playbackRate, setPlaybackRate] = useState(1);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
+  const [maxWatchedDisplay, setMaxWatchedDisplay] = useState(
+    Math.max(0, initialProgress?.watchedSeconds || 0)
+  );
   const [duration, setDuration] = useState(lesson.durationSeconds || 0);
   const [attempts, setAttempts] = useState<Attempt[]>(initialAttempts);
   const [progress, setProgress] = useState<LessonProgress | null>(initialProgress);
   const [activeQuestion, setActiveQuestion] = useState<Question | null>(null);
+  const [loadingCheckpoint, setLoadingCheckpoint] = useState(false);
   const [countdown, setCountdown] = useState<number>(0);
   const [submitting, setSubmitting] = useState(false);
   const [feedback, setFeedback] = useState<{
@@ -111,13 +130,7 @@ export function YouTubeInteractivePlayer({
   } | null>(null);
   const [antiSkipNotice, setAntiSkipNotice] = useState<string | null>(null);
 
-  const sortedQuestions = useMemo(
-    () =>
-      [...questions].sort(
-        (a, b) => (a.triggerTimeSeconds ?? 0) - (b.triggerTimeSeconds ?? 0)
-      ),
-    [questions]
-  );
+  const totalQs = totalQuestionCount ?? checkpointHashes.length + initialAttempts.length;
 
   const answeredIds = useMemo(
     () => new Set(attempts.map((a) => a.questionId)),
@@ -129,13 +142,12 @@ export function YouTubeInteractivePlayer({
   const answeredIdsRef = useRef<Set<string>>(answeredIds);
   answeredIdsRef.current = answeredIds;
 
-  // Earliest unanswered checkpoint timestamp (strictly blocks seeking past it!)
-  const earliestUnansweredSec = useMemo(() => {
-    const next = sortedQuestions.find(
-      (q) => q.triggerTimeSeconds !== null && !answeredIds.has(q.id)
-    );
-    return next?.triggerTimeSeconds ?? null;
-  }, [sortedQuestions, answeredIds]);
+  const showNotice = useCallback((msg: string) => {
+    setAntiSkipNotice(msg);
+    setTimeout(() => {
+      setAntiSkipNotice((prev) => (prev === msg ? null : prev));
+    }, 4000);
+  }, []);
 
   const submitAnswer = useCallback(
     async (
@@ -182,16 +194,62 @@ export function YouTubeInteractivePlayer({
     [lesson.id, onProgressUpdated, submitting]
   );
 
-  const triggerQuestion = useCallback(
-    (q: Question) => {
+  const fetchAndTriggerCheckpoint = useCallback(
+    async (questionId: string, sec: number) => {
+      if (fetchingCheckpointRef.current || activeQuestionRef.current) return;
+      fetchingCheckpointRef.current = true;
       playerRef.current?.pauseVideo();
       setIsPlaying(false);
-      questionStartMsRef.current = Date.now();
-      setFeedback(null);
-      setActiveQuestion(q);
-      setCountdown(q.timeLimitSeconds || lesson.defaultTimeoutSeconds || 8);
+      setLoadingCheckpoint(true);
+
+      try {
+        const res = await fetch(`/api/lessons/${lesson.id}/checkpoint`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ questionId, currentTimeSec: sec }),
+        });
+        const data = await res.json();
+        if (res.ok && data.question) {
+          questionStartMsRef.current = Date.now();
+          setFeedback(null);
+          setActiveQuestion(data.question);
+          setCountdown(data.question.timeLimitSeconds || lesson.defaultTimeoutSeconds || 8);
+        } else if (data.alreadyAnswered) {
+          playerRef.current?.playVideo();
+          setIsPlaying(true);
+        } else {
+          showNotice(data.error || "Vui lòng nghe giảng đúng trình tự bài học.");
+          playerRef.current?.seekTo(Math.max(0, sec - 2), true);
+        }
+      } catch {
+        showNotice("Kết nối tạm gián đoạn khi tải câu hỏi. Vui lòng tiếp tục phát video.");
+      } finally {
+        setLoadingCheckpoint(false);
+        fetchingCheckpointRef.current = false;
+      }
     },
-    [lesson.defaultTimeoutSeconds]
+    [lesson.id, lesson.defaultTimeoutSeconds, showNotice]
+  );
+
+  // Find the first blind checkpoint hash matching any integer second in [fromSec, toSec]
+  const findMatchingCheckpointInRange = useCallback(
+    (fromSec: number, toSec: number): { questionId: string; matchedSec: number } | null => {
+      const pending = checkpointHashes.filter((cp) => !answeredIdsRef.current.has(cp.questionId));
+      if (pending.length === 0) return null;
+      const start = Math.max(0, Math.floor(fromSec));
+      const end = Math.max(start, Math.floor(toSec));
+      // Cap scan window to prevent unnecessary work on huge jumps
+      const cappedEnd = Math.min(end, start + 3600);
+      for (let s = start; s <= cappedEnd; s++) {
+        for (const cp of pending) {
+          if (hashCheckpointSecond(cp.salt, s) === cp.hash) {
+            return { questionId: cp.questionId, matchedSec: s };
+          }
+        }
+      }
+      return null;
+    },
+    [checkpointHashes]
   );
 
   useEffect(() => {
@@ -286,7 +344,9 @@ export function YouTubeInteractivePlayer({
     };
   }, [lesson.youtubeId, lesson.durationSeconds]);
 
-  // Poll video playback time every 250ms for exact checkpoint pauses & anti-skip
+  // Poll video playback time every 250ms:
+  // 1) Strictly block forward-skipping past maxWatchedSecRef
+  // 2) Match blind SHA-256 checkpoint hashes synchronously as each second is reached
   useEffect(() => {
     if (!playerReady) return;
     let lastProgressSave = 0;
@@ -295,36 +355,53 @@ export function YouTubeInteractivePlayer({
       const player = playerRef.current;
       if (!player || typeof player.getCurrentTime !== "function") return;
       const nowSec = player.getCurrentTime() || 0;
-      setCurrentTime(nowSec);
       const dur = player.getDuration?.() || 0;
       if (dur > 0) setDuration(dur);
 
-      if (activeQuestionRef.current) return;
+      if (activeQuestionRef.current || fetchingCheckpointRef.current) return;
 
-      const nextDue = sortedQuestions.find(
-        (q) =>
-          q.triggerTimeSeconds !== null &&
-          !answeredIdsRef.current.has(q.id) &&
-          nowSec >= q.triggerTimeSeconds
-      );
-
-      if (nextDue && nextDue.triggerTimeSeconds !== null) {
-        if (nowSec > nextDue.triggerTimeSeconds + 3) {
-          player.seekTo(nextDue.triggerTimeSeconds, true);
-          setAntiSkipNotice(
-            `Không thể tua qua câu hỏi #${nextDue.orderIndex} tại mốc ${formatSeconds(nextDue.triggerTimeSeconds)}!`
-          );
-          setTimeout(() => setAntiSkipNotice(null), 4000);
-        }
-        triggerQuestion(nextDue);
+      // STRICT ANTI-FORWARD-SKIP: If playback somehow jumped forward > 2.5s past maxWatchedSecRef, snap back!
+      if (nowSec > maxWatchedSecRef.current + 2.5) {
+        const safeSec = Math.max(0, maxWatchedSecRef.current);
+        player.seekTo(safeSec, true);
+        setCurrentTime(safeSec);
+        showNotice(
+          "Không thể kéo tua nhanh tới trước — vui lòng nghe giảng đầy đủ từng đoạn!"
+        );
+        return;
       }
 
-      if (nowSec > 5 && Date.now() - lastProgressSave > 10000) {
+      setCurrentTime(nowSec);
+
+      // Advance maxWatchedSecRef only during continuous listening
+      if (nowSec > maxWatchedSecRef.current) {
+        maxWatchedSecRef.current = nowSec;
+        setMaxWatchedDisplay(Math.floor(nowSec));
+      }
+
+      const secFloor = Math.floor(nowSec);
+      if (secFloor < lastCheckedSecRef.current) {
+        // Student rewound backward; update pointer so replaying catches unanswered checkpoints
+        lastCheckedSecRef.current = secFloor - 1;
+      }
+
+      if (secFloor > lastCheckedSecRef.current) {
+        const scanFrom = Math.max(0, lastCheckedSecRef.current + 1);
+        const match = findMatchingCheckpointInRange(scanFrom, secFloor);
+        lastCheckedSecRef.current = secFloor;
+
+        if (match) {
+          void fetchAndTriggerCheckpoint(match.questionId, match.matchedSec);
+          return;
+        }
+      }
+
+      if (maxWatchedSecRef.current > 5 && Date.now() - lastProgressSave > 10000) {
         lastProgressSave = Date.now();
         fetch(`/api/lessons/${lesson.id}/progress`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ watchedSeconds: Math.floor(nowSec) }),
+          body: JSON.stringify({ watchedSeconds: Math.floor(maxWatchedSecRef.current) }),
         }).catch(() => {});
       }
     }, 250);
@@ -332,10 +409,16 @@ export function YouTubeInteractivePlayer({
     return () => {
       if (pollTimerRef.current) clearInterval(pollTimerRef.current);
     };
-  }, [playerReady, sortedQuestions, triggerQuestion, lesson.id]);
+  }, [
+    playerReady,
+    lesson.id,
+    findMatchingCheckpointInRange,
+    fetchAndTriggerCheckpoint,
+    showNotice,
+  ]);
 
   const togglePlayPause = () => {
-    if (!playerReady || activeQuestion) return;
+    if (!playerReady || activeQuestion || loadingCheckpoint) return;
     if (isPlaying) {
       playerRef.current?.pauseVideo();
       setIsPlaying(false);
@@ -347,23 +430,39 @@ export function YouTubeInteractivePlayer({
   };
 
   const handleRewind10 = () => {
-    if (!playerReady || activeQuestion) return;
+    if (!playerReady || activeQuestion || loadingCheckpoint) return;
     const target = Math.max(0, currentTime - 10);
+    lastCheckedSecRef.current = Math.floor(target) - 1;
     playerRef.current?.seekTo(target, true);
     setCurrentTime(target);
   };
 
   const handleSeekBarChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    if (!playerReady || activeQuestion) return;
+    if (!playerReady || activeQuestion || loadingCheckpoint) return;
     let target = Number(e.target.value);
-    // Anti-skip enforcement: NEVER allow seeking past an unanswered question checkpoint!
-    if (earliestUnansweredSec !== null && target > earliestUnansweredSec) {
-      target = Math.max(0, earliestUnansweredSec - 1);
-      setAntiSkipNotice(
-        `Vui lòng xem và trả lời câu hỏi tại mốc ${formatSeconds(earliestUnansweredSec)} trước khi tua tiếp!`
+
+    // STRICT ANTI-SKIP: NEVER allow dragging forward beyond maxWatchedSecRef!
+    if (target > maxWatchedSecRef.current) {
+      target = Math.floor(maxWatchedSecRef.current);
+      showNotice(
+        "Không thể kéo tua nhanh tới đoạn chưa nghe — bạn chỉ có thể tua lùi để nghe lại!"
       );
-      setTimeout(() => setAntiSkipNotice(null), 3500);
     }
+
+    // Even when seeking forward within previously watched range (e.g. after reload),
+    // verify no unanswered checkpoint lies between currentTime and target!
+    if (target > currentTime) {
+      const match = findMatchingCheckpointInRange(Math.floor(currentTime), Math.floor(target));
+      if (match) {
+        playerRef.current?.seekTo(match.matchedSec, true);
+        setCurrentTime(match.matchedSec);
+        lastCheckedSecRef.current = match.matchedSec;
+        void fetchAndTriggerCheckpoint(match.questionId, match.matchedSec);
+        return;
+      }
+    }
+
+    lastCheckedSecRef.current = Math.floor(target) - 1;
     playerRef.current?.seekTo(target, true);
     setCurrentTime(target);
   };
@@ -419,6 +518,10 @@ export function YouTubeInteractivePlayer({
     setIsPlaying(true);
   };
 
+  const answeredCount = attempts.length;
+  const progressPct =
+    totalQs > 0 ? Math.min(100, Math.round((answeredCount / totalQs) * 100)) : 0;
+
   return (
     <div
       className="space-y-4 select-none print:hidden"
@@ -439,7 +542,7 @@ export function YouTubeInteractivePlayer({
         className="relative overflow-hidden rounded-2xl border-2 border-[#004389]/30 bg-slate-950 shadow-xl"
       >
         <div className="relative aspect-video w-full overflow-hidden bg-slate-950">
-          {/* Embedded YouTube-NoCookie iframe scaled slightly to push edge chrome out of frame, pointer-events disabled! */}
+          {/* Embedded YouTube-NoCookie iframe, pointer-events completely disabled */}
           <div
             ref={containerRef}
             className="pointer-events-none h-full w-full [&>iframe]:pointer-events-none [&>iframe]:h-full [&>iframe]:w-full"
@@ -468,7 +571,7 @@ export function YouTubeInteractivePlayer({
             <div className="pointer-events-none absolute inset-x-0 top-0 flex h-14 items-center justify-between bg-gradient-to-b from-slate-950 via-slate-950/90 to-transparent px-4">
               <span className="inline-flex items-center gap-1.5 rounded-full bg-[#004389]/90 px-3 py-1 text-[11px] font-bold text-white shadow">
                 <Lock className="h-3 w-3 text-amber-300" />
-                Bài giảng nội bộ CTUMP — Chống sao chép &amp; Chặn mở YouTube
+                Bài giảng nội bộ CTUMP — Chống tua nhanh &amp; Chặn mở YouTube
               </span>
               {studentWatermark && (
                 <span className="hidden rounded-full bg-slate-900/80 px-2.5 py-0.5 font-mono text-[10px] font-semibold text-sky-200/90 sm:inline">
@@ -497,8 +600,8 @@ export function YouTubeInteractivePlayer({
               </span>
             </div>
 
-            {/* PAUSED / INITIAL BIG PLAY OVERLAY (Also hides YouTube pause-screen recommendations & Watch on YouTube!) */}
-            {!isPlaying && !activeQuestion && (
+            {/* PAUSED / INITIAL BIG PLAY OVERLAY */}
+            {!isPlaying && !activeQuestion && !loadingCheckpoint && (
               <div className="absolute inset-0 flex flex-col items-center justify-center bg-slate-950/65 backdrop-blur-[2px] transition">
                 <div className="flex h-20 w-20 items-center justify-center rounded-full bg-gradient-to-br from-[#004389] to-[#C8102E] text-white shadow-2xl ring-4 ring-white/25 transition hover:scale-105">
                   <Play className="ml-1 h-9 w-9 fill-white" />
@@ -507,14 +610,24 @@ export function YouTubeInteractivePlayer({
                   {!playerReady
                     ? "Đang tải trình phát bảo mật CTUMP..."
                     : hasStartedOnce
-                      ? "Đang tạm dừng — Bấm để tiếp tục học"
-                      : "Bấm để bắt đầu xem bài giảng (Chế độ bảo vệ nội bộ)"}
+                      ? "Đang tạm dừng — Bấm để tiếp tục nghe giảng"
+                      : "Bấm để bắt đầu nghe giảng (Câu hỏi chuyên cần sẽ xuất hiện bất ngờ)"}
                 </p>
+              </div>
+            )}
+
+            {/* LOADING CHECKPOINT OVERLAY */}
+            {loadingCheckpoint && !activeQuestion && (
+              <div className="absolute inset-0 flex flex-col items-center justify-center bg-slate-950/85 backdrop-blur-sm">
+                <div className="rounded-2xl border border-white/15 bg-[#002B5C] px-6 py-4 text-center text-white shadow-2xl">
+                  <Timer className="mx-auto h-7 w-7 animate-pulse text-amber-300" />
+                  <p className="mt-2 text-sm font-bold">Đang mở câu hỏi chuyên cần...</p>
+                </div>
               </div>
             )}
           </div>
 
-          {/* Interactive Checkpoint Quiz Overlay (5-10 seconds countdown) */}
+          {/* Interactive Checkpoint Quiz Overlay (5-10 seconds countdown — ZERO timestamp shown!) */}
           {activeQuestion && (
             <div className="absolute inset-0 z-30 flex items-center justify-center bg-slate-950/90 p-4 backdrop-blur-sm">
               <div className="w-full max-w-2xl overflow-hidden rounded-2xl border border-white/15 bg-white shadow-2xl">
@@ -529,8 +642,7 @@ export function YouTubeInteractivePlayer({
                     <Timer className="h-5 w-5" />
                     <div>
                       <p className="text-xs font-bold uppercase tracking-wider text-blue-100">
-                        Câu hỏi chuyên cần #{activeQuestion.orderIndex} · Mốc{" "}
-                        {formatSeconds(activeQuestion.triggerTimeSeconds || 0)}
+                        Câu hỏi chuyên cần #{activeQuestion.orderIndex}
                       </p>
                       <p className="text-[11px] text-blue-100/90">
                         Hết giờ không trả lời sẽ bị trừ {activeQuestion.penaltyPoints} điểm chuyên cần
@@ -654,11 +766,11 @@ export function YouTubeInteractivePlayer({
           )}
         </div>
 
-        {/* CUSTOM PROTECTED CTUMP VIDEO CONTROLS BAR (Zero YouTube links or external buttons!) */}
+        {/* CUSTOM PROTECTED CTUMP VIDEO CONTROLS BAR (Zero YouTube links, strict backward-only seek!) */}
         <div className="flex flex-wrap items-center gap-3 bg-gradient-to-r from-[#001D3D] via-[#002B5C] to-[#001D3D] px-4 py-2.5 text-white">
           <button
             type="button"
-            disabled={!playerReady || Boolean(activeQuestion)}
+            disabled={!playerReady || Boolean(activeQuestion) || loadingCheckpoint}
             onClick={togglePlayPause}
             className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#C8102E] text-white transition hover:bg-red-600 disabled:opacity-50"
             title={isPlaying ? "Tạm dừng" : "Phát"}
@@ -668,17 +780,17 @@ export function YouTubeInteractivePlayer({
 
           <button
             type="button"
-            disabled={!playerReady || Boolean(activeQuestion)}
+            disabled={!playerReady || Boolean(activeQuestion) || loadingCheckpoint}
             onClick={handleRewind10}
             className="inline-flex items-center gap-1 rounded-lg bg-white/10 px-2 py-1 text-xs font-bold hover:bg-white/20 disabled:opacity-50"
-            title="Lùi 10 giây"
+            title="Lùi 10 giây để nghe lại"
           >
             <RotateCcw className="h-3.5 w-3.5" />
             10s
           </button>
 
-          {/* Anti-skip Timeline Slider */}
-          <div className="flex flex-1 items-center gap-2 min-w-[140px]">
+          {/* Anti-forward-seek Timeline Slider (only allows seeking backward <= maxWatched) */}
+          <div className="flex min-w-[140px] flex-1 items-center gap-2">
             <span className="font-mono text-xs font-bold tabular-nums text-sky-200">
               {formatSeconds(currentTime)}
             </span>
@@ -688,8 +800,9 @@ export function YouTubeInteractivePlayer({
               max={Math.max(1, Math.floor(duration || 300))}
               value={Math.min(Math.floor(currentTime), Math.max(1, Math.floor(duration || 300)))}
               onChange={handleSeekBarChange}
-              disabled={!playerReady || Boolean(activeQuestion)}
+              disabled={!playerReady || Boolean(activeQuestion) || loadingCheckpoint}
               className="h-1.5 flex-1 cursor-pointer accent-[#C8102E]"
+              title="Chỉ được tua lùi trong phần đã nghe"
             />
             <span className="font-mono text-xs font-semibold tabular-nums text-slate-300">
               {formatSeconds(duration)}
@@ -738,21 +851,29 @@ export function YouTubeInteractivePlayer({
         </div>
       </div>
 
-      {/* Checkpoint Timeline & Current Attendance Score Summary */}
+      {/* Blind Attendance Progress Card — ZERO checkpoint timestamps displayed! */}
       <div className="card-surface p-4 sm:p-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h4 className="text-sm font-extrabold text-[#004389]">
-              Mốc câu hỏi tương tác trong video ({attempts.length}/{sortedQuestions.length} đã xử lý)
-            </h4>
-            <p className="text-xs text-slate-500">
-              Video tự động dừng tại các mốc thời gian bên dưới (thời gian làm bài 5–10 giây/câu).
-              Thời gian hiện tại: <strong className="font-mono">{formatSeconds(currentTime)}</strong>
-            </p>
+          <div className="flex items-start gap-3">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-blue-50 text-[#004389]">
+              <ShieldCheck className="h-5 w-5" />
+            </div>
+            <div>
+              <h4 className="text-sm font-extrabold text-[#004389]">
+                Tiến độ nghe giảng &amp; Chuyên cần ({answeredCount}/{totalQs} câu hỏi đã hoàn thành)
+              </h4>
+              <p className="mt-0.5 text-xs text-slate-500">
+                Video sẽ tự động tạm dừng tại các thời điểm ẩn trong bài giảng để kiểm tra mức độ
+                tập trung (thời gian trả lời 5–10 giây/câu). Đã nghe đến mốc{" "}
+                <strong className="font-mono text-[#004389]">{formatSeconds(maxWatchedDisplay)}</strong>.
+              </p>
+            </div>
           </div>
-          <div className="flex items-center gap-2">
+
+          <div className="flex flex-wrap items-center gap-2">
             <span className="rounded-xl bg-blue-50 px-3 py-1.5 text-xs font-bold text-[#004389]">
-              Điểm chuyên cần: {progress?.attendanceScore ?? 0} / {progress?.maxScore ?? lesson.attendancePoints}
+              Điểm chuyên cần: {progress?.attendanceScore ?? 0} /{" "}
+              {progress?.maxScore ?? lesson.attendancePoints}
             </span>
             {(progress?.totalPenalty ?? 0) > 0 && (
               <span className="rounded-xl bg-red-50 px-3 py-1.5 text-xs font-bold text-[#C8102E]">
@@ -762,47 +883,28 @@ export function YouTubeInteractivePlayer({
           </div>
         </div>
 
-        <div className="mt-4 grid gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
-          {sortedQuestions.map((q) => {
-            const att = attempts.find((a) => a.questionId === q.id);
-            return (
-              <div
-                key={q.id}
-                className={`rounded-xl border p-3 text-xs transition ${
-                  att?.status === "answered_correct"
-                    ? "border-emerald-200 bg-emerald-50/70"
-                    : att?.status === "timed_out" || att?.status === "skipped"
-                      ? "border-red-200 bg-red-50/70"
-                      : att?.status === "answered_wrong"
-                        ? "border-amber-200 bg-amber-50/70"
-                        : "border-slate-200 bg-slate-50/70"
-                }`}
-              >
-                <div className="flex items-center justify-between font-bold">
-                  <span className="text-[#004389]">Câu #{q.orderIndex}</span>
-                  <span className="rounded-md bg-white px-2 py-0.5 font-mono text-[11px] text-slate-700 shadow-sm">
-                    {formatSeconds(q.triggerTimeSeconds || 0)} · {q.timeLimitSeconds}s
-                  </span>
-                </div>
-                <p className="mt-1.5 font-semibold">
-                  {att ? (
-                    att.status === "answered_correct" ? (
-                      <span className="text-emerald-700">✓ Đúng (+{att.scoreDelta}đ)</span>
-                    ) : att.status === "timed_out" ? (
-                      <span className="text-[#C8102E]">
-                        ✕ Hết giờ (Trừ {Math.abs(att.scoreDelta)}đ)
-                      </span>
-                    ) : (
-                      <span className="text-amber-700">• Chọn sai (0đ)</span>
-                    )
-                  ) : (
-                    <span className="text-slate-500">Chưa tới mốc dừng</span>
-                  )}
-                </p>
-              </div>
-            );
-          })}
+        {/* Clean Progress Bar without revealing any timestamps */}
+        <div className="mt-4">
+          <div className="flex items-center justify-between text-[11px] font-bold text-slate-500">
+            <span>Hoàn thành câu hỏi chuyên cần</span>
+            <span className="text-[#004389]">{progressPct}%</span>
+          </div>
+          <div className="mt-1.5 h-2.5 w-full overflow-hidden rounded-full bg-slate-100">
+            <div
+              className="h-full rounded-full bg-gradient-to-r from-[#004389] via-[#0B5ED7] to-emerald-500 transition-all duration-500"
+              style={{ width: `${progressPct}%` }}
+            />
+          </div>
         </div>
+
+        {totalQs > 0 && answeredCount >= totalQs && (
+          <div className="mt-4 flex items-center gap-2.5 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-bold text-emerald-800">
+            <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
+            <span>
+              Bạn đã hoàn thành đầy đủ toàn bộ {totalQs} câu hỏi chuyên cần trong video bài giảng này!
+            </span>
+          </div>
+        )}
       </div>
     </div>
   );

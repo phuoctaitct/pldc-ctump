@@ -28,7 +28,7 @@ import {
 } from "lucide-react";
 import { BrandHeader } from "./BrandHeader";
 import { DropdownMenuBar, type DropdownGroup } from "./DropdownMenuBar";
-import { YouTubeInteractivePlayer } from "./YouTubeInteractivePlayer";
+import { YouTubeInteractivePlayer, type BlindCheckpointHash } from "./YouTubeInteractivePlayer";
 import { PptxLessonViewer } from "./PptxLessonViewer";
 import { ClassroomGameStudent } from "./ClassroomGameStudent";
 import { ExamStudentRunner } from "./ExamStudentRunner";
@@ -97,6 +97,8 @@ export function StudentPortal({
   const [lessonDetail, setLessonDetail] = useState<{
     lesson: Lesson & { hasPptxDownload?: boolean };
     questions: Question[];
+    checkpointHashes?: BlindCheckpointHash[];
+    totalQuestionCount?: number;
     myAttempts: Attempt[];
     myProgress: LessonProgress | null;
   } | null>(null);
@@ -532,7 +534,8 @@ export function StudentPortal({
                 {lessonDetail.lesson.type === "youtube" ? (
                   <YouTubeInteractivePlayer
                     lesson={lessonDetail.lesson}
-                    questions={lessonDetail.questions}
+                    checkpointHashes={lessonDetail.checkpointHashes || []}
+                    totalQuestionCount={lessonDetail.totalQuestionCount}
                     initialAttempts={lessonDetail.myAttempts}
                     initialProgress={lessonDetail.myProgress}
                     studentWatermark={`${user.studentCode} · ${user.fullName} · ${user.className}`}

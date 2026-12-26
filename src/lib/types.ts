@@ -26,12 +26,63 @@ export interface Classroom {
   createdAt: string;
 }
 
+export interface SlideTextRun {
+  text: string;
+  bold?: boolean;
+  italic?: boolean;
+  underline?: boolean;
+  fontSizePt?: number;
+  color?: string;
+}
+
+export interface SlideParagraph {
+  runs: SlideTextRun[];
+  align?: "left" | "center" | "right" | "justify";
+  bullet?: string;
+  level?: number;
+}
+
+export interface SlideElement {
+  kind: "shape" | "image" | "table";
+  x: number; // % 0..100 of slide width
+  y: number; // % 0..100 of slide height
+  w: number; // % 0..100
+  h: number; // % 0..100
+  rot?: number; // degrees
+  zIndex: number;
+  geom?: string; // rect, roundRect, ellipse, line, etc.
+  fill?: string; // CSS color or linear-gradient
+  stroke?: string;
+  strokeWidthPt?: number;
+  vAlign?: "top" | "middle" | "bottom";
+  paragraphs?: SlideParagraph[];
+  imageSrc?: string;
+  tableRows?: Array<
+    Array<{
+      text: string;
+      fill?: string;
+      bold?: boolean;
+      color?: string;
+      align?: "left" | "center" | "right";
+    }>
+  >;
+}
+
+export interface SlideLayoutData {
+  widthPt: number; // e.g. 960
+  heightPt: number; // e.g. 540 (16:9) or 720 (4:3)
+  background?: string; // CSS color or gradient
+  backgroundImage?: string;
+  elements: SlideElement[];
+}
+
 export interface SlideData {
   index: number;
   title: string;
   bullets: string[];
   notes?: string;
   images?: string[];
+  layout?: SlideLayoutData;
 }
 
 export type LessonType = "youtube" | "pptx";

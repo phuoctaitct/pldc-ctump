@@ -1,5 +1,8 @@
+import crypto from "crypto";
 import { NextResponse } from "next/server";
+import { hashCheckpointSecond } from "@/lib/checkpoint-hash";
 import { db, generateId, getLessonScheduleStatus, isAllowedForClass } from "@/lib/db";
+import { parsePptxBuffer } from "@/lib/pptx-parser";
 import { extractYouTubeId, getSessionFromCookies } from "@/lib/security";
 import type { Question } from "@/lib/types";
 
@@ -21,7 +24,7 @@ export async function GET(
     }
 
     const { id } = await context.params;
-    const lesson = await db.getLessonById(id);
+    let lesson = await db.getLessonById(id);
     if (!lesson || (!lesson.published && user.role !== "lecturer")) {
       return NextResponse.json({ error: "Không tìm thấy bài giảng." }, { status: 404 });
     }
@@ -60,8 +63,38 @@ export async function GET(
       }
     }
 
+    // AUTO-UPGRADE legacy uploaded PPTX lessons stored in DB to faithful 16:9 PowerPoint layout
+    if (
+      lesson.type === "pptx" &&
+      lesson.pptxFileData &&
+      lesson.slides.length > 0 &&
+      !lesson.slides.some((s) => Boolean(s.layout))
+    ) {
+      try {
+        const buf = Buffer.from(lesson.pptxFileData, "base64");
+        const upgradedSlides = await parsePptxBuffer(buf, lesson.title);
+        if (upgradedSlides.length > 0 && upgradedSlides.some((s) => Boolean(s.layout))) {
+          const upgradedLesson = {
+            ...lesson,
+            slides: upgradedSlides,
+            updatedAt: new Date().toISOString(),
+          };
+          await db.updateLesson(upgradedLesson);
+          lesson = upgradedLesson;
+        }
+      } catch (upgradeErr) {
+        console.warn("[GET /api/lessons/[id] auto-upgrade PPTX layout skipped]", upgradeErr);
+      }
+    }
+
     const questions = await db.listQuestionsByLesson(id);
-    const { pptxFileData, youtubeUrl: _omitYtUrl, createdBy: _omitCreator, pptxFileName: _omitPptxName, ...studentSafeLesson } = lesson;
+    const {
+      pptxFileData,
+      youtubeUrl: _omitYtUrl,
+      createdBy: _omitCreator,
+      pptxFileName: _omitPptxName,
+      ...studentSafeLesson
+    } = lesson;
     void _omitYtUrl;
     void _omitCreator;
     void _omitPptxName;
@@ -83,21 +116,64 @@ export async function GET(
 
     const answeredQuestionIds = new Set(myAttempts.map((a) => a.questionId));
 
-    // Hide correctOptionIndex & explanation for unanswered questions so students cannot inspect answers in network payload
+    // SECURITY: Strip private lecturer speaker notes from every slide returned to students!
+    const studentSafeSlides = (studentSafeLesson.slides || []).map((slide) => {
+      const { notes: _omitNotes, ...publicSlide } = slide;
+      void _omitNotes;
+      return publicSlide;
+    });
+
+    // SECURITY FOR YOUTUBE LESSONS:
+    // NEVER send triggerTimeSeconds or unanswered question prompts/options in GET /api/lessons/[id]!
+    // Instead send opaque per-request salted SHA-256 checkpoint hashes so DevTools inspection reveals ZERO timestamps or questions!
+    if (lesson.type === "youtube") {
+      const checkpointHashes = questions
+        .filter((q) => q.triggerTimeSeconds !== null && !answeredQuestionIds.has(q.id))
+        .sort((a, b) => (a.triggerTimeSeconds ?? 0) - (b.triggerTimeSeconds ?? 0))
+        .map((q) => {
+          const salt = crypto.randomBytes(4).toString("hex");
+          return {
+            questionId: q.id,
+            salt,
+            hash: hashCheckpointSecond(salt, Math.floor(q.triggerTimeSeconds ?? 0)),
+          };
+        });
+
+      return NextResponse.json({
+        lesson: {
+          ...studentSafeLesson,
+          slides: studentSafeSlides,
+          hasPptxDownload: false,
+        },
+        questions: [], // Loaded on-demand via POST /api/lessons/[id]/checkpoint ONLY when timestamp is reached
+        totalQuestionCount: questions.length,
+        checkpointHashes,
+        myAttempts,
+        myProgress,
+      });
+    }
+
+    // PPTX lessons: Hide correctOptionIndex & explanation for unanswered questions
     const sanitizedQuestions = questions.map((q) => {
       if (answeredQuestionIds.has(q.id)) {
-        return q;
+        return { ...q, triggerTimeSeconds: null };
       }
       return {
         ...q,
+        triggerTimeSeconds: null,
         correctOptionIndex: -1,
         explanation: "",
       };
     });
 
     return NextResponse.json({
-      lesson: { ...studentSafeLesson, hasPptxDownload: false },
+      lesson: {
+        ...studentSafeLesson,
+        slides: studentSafeSlides,
+        hasPptxDownload: false,
+      },
       questions: sanitizedQuestions,
+      totalQuestionCount: questions.length,
       myAttempts,
       myProgress,
     });
