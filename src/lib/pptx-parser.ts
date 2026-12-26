@@ -103,7 +103,7 @@ function extractShapesText(node: unknown, titles: string[], bullets: string[]) {
 /**
  * Parse a real .pptx buffer (Office Open XML) into clean SlideData[] for interactive web viewing.
  */
-export async function parsePptxBuffer(buffer: Buffer, fallbackTitle: string): Promise<SlideData[]> {
+export async function parsePptxBuffer(buffer: Uint8Array, fallbackTitle: string): Promise<SlideData[]> {
   const zip = await JSZip.loadAsync(buffer);
   const slideEntries = Object.keys(zip.files)
     .filter((name) => /^ppt\/slides\/slide\d+\.xml$/i.test(name))
@@ -172,11 +172,11 @@ export async function parsePptxBuffer(buffer: Buffer, fallbackTitle: string): Pr
           const normalized = target.replace(/^\.\.\//, "ppt/");
           const mediaFile = zip.files[normalized];
           if (!mediaFile) continue;
-          const imgBuf = await mediaFile.async("nodebuffer");
+          const imgBuf = await mediaFile.async("uint8array");
           if (imgBuf.length > 450_000) continue; // skip huge raw images to protect DB size
           const ext = normalized.split(".").pop()?.toLowerCase() || "png";
           const mime = ext === "jpg" || ext === "jpeg" ? "image/jpeg" : `image/${ext}`;
-          images.push(`data:${mime};base64,${imgBuf.toString("base64")}`);
+          images.push(`data:${mime};base64,${await mediaFile.async("base64")}`);
         }
       } catch {
         // ignore broken rels

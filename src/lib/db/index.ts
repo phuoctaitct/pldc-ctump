@@ -1406,10 +1406,12 @@ export const db = {
     return data.lessons.find((l) => l.id === lessonId) || null;
   },
 
-  async createLesson(lesson: Lesson, questions: Question[]): Promise<Lesson> {
+  async createLesson(lesson: Lesson, questions: Question[], checkOnly = false): Promise<Lesson> {
     if (USE_POSTGRES) {
       await ensurePgSchema();
-      const pool = getPgPool();
+      const pool = await getPgPool().connect();
+      try {
+        await pool.query("BEGIN");
       await pool.query(
         `INSERT INTO lessons (id, title, chapter, description, type, youtube_url, youtube_id, pptx_file_name, pptx_file_data, slides, duration_seconds, attendance_points, penalty_points, default_timeout_seconds, target_class, available_from, available_until, published, created_by, created_at, updated_at)
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)`,
@@ -1456,8 +1458,16 @@ export const db = {
           ]
         );
       }
-      return lesson;
+        await pool.query(checkOnly ? "ROLLBACK" : "COMMIT");
+        return lesson;
+      } catch (error) {
+        await pool.query("ROLLBACK").catch(() => undefined);
+        throw error;
+      } finally {
+        pool.release();
+      }
     }
+    if (checkOnly) return lesson;
     return withLocalWrite((store) => {
       store.lessons.push(lesson);
       store.questions.push(...questions);

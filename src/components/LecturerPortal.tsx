@@ -428,7 +428,7 @@ export function LecturerPortal({
     );
   };
 
-  const handleCreateLesson = async (e: React.FormEvent, type: "pptx" | "youtube") => {
+  const handleCreateLesson = async (e: React.SyntheticEvent, type: "pptx" | "youtube", checkOnly = false) => {
     e.preventDefault();
     setLessonFeedback(null);
     const validQs = draftQuestions.filter(
@@ -470,6 +470,26 @@ export function LecturerPortal({
           setLessonFeedback({type:"err",text:"Tệp phải có dữ liệu và không quá 15 MB."});
           return;
         }
+        // The server already omits originals over 8 MiB. Send the same extracted slides instead.
+        if (size > 8 * 1024 * 1024) {
+          try {
+            const { parsePptxBuffer } = await import("@/lib/pptx-parser");
+            const slides = await parsePptxBuffer(new Uint8Array(await formPptxFile.arrayBuffer()), formTitle);
+            const data = JSON.stringify(slides);
+            if (new Blob([data]).size < step) {
+              fd.delete("pptxFile");
+              fd.set("sourceName", formPptxFile.name);
+              fd.set("slides", data);
+            }
+          } catch {
+            setLessonFeedback({type:"err",text:"Không đọc được nội dung PowerPoint trên trình duyệt. Hãy kiểm tra tệp."});
+            return;
+          }
+        }
+        const method = checkOnly ? "PUT" : "POST";
+        if (fd.has("slides")) {
+          res = await fetch("/api/lessons", {method, body:fd});
+        } else {
         if (size > step) {
           fd.set("uploadId", crypto.randomUUID());
           fd.set("fileSize", String(size));
@@ -480,7 +500,7 @@ export function LecturerPortal({
           const part = offset / step;
           fd.set("part", String(part));
           fd.set("pptxFile", formPptxFile.slice(offset, offset + step), formPptxFile.name);
-          response = await fetch("/api/lessons", { method: "POST", body: fd });
+          response = await fetch("/api/lessons", { method, body: fd });
           offset += step;
           if (!response.ok || offset >= size) break;
           if (response.status !== 200 || (await response.json()).received !== part) {
@@ -489,6 +509,7 @@ export function LecturerPortal({
           }
         } while (offset < size);
         res = response;
+        }
       } else {
         res = await fetch("/api/lessons", {
           method: "POST",
@@ -513,6 +534,10 @@ export function LecturerPortal({
       const data = await res.json().catch(() => null);
       if (!data) {
         setLessonFeedback({type:"err",text:res.status === 413 ? "Máy chủ từ chối do vượt dung lượng (413)." : "Phản hồi không hợp lệ (HTTP " + res.status + "). Hãy kiểm tra danh sách học liệu."});
+        return;
+      }
+      if (checkOnly && res.ok && data.checked) {
+        setLessonFeedback({type:"ok", text: "Kiểm tra thành công: " + data.slides + " slide, " + data.questions + " câu hỏi. " + (data.postgres ? "Đã hoàn tác ghi thử. " : "Chỉ kiểm tra dữ liệu. ") + "Chưa đăng bài."});
         return;
       }
       if (!res.ok) {
@@ -1931,6 +1956,12 @@ export function LecturerPortal({
               )}
 
               <div className="mt-5 flex justify-end gap-2">
+                {activeView === "upload_pptx" && (
+                  <button type="button" className="btn-outline" disabled={submittingLesson}
+                    onClick={e => handleCreateLesson(e, "pptx", true)}>
+                    Kiểm tra lưu thử (không đăng)
+                  </button>
+                )}
                 <button
                   type="submit"
                   disabled={submittingLesson}
