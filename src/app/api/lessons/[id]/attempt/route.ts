@@ -61,6 +61,9 @@ export async function POST(
     // Prevent re-answering to manipulate attendance scores
     const existingAttempts = await db.listStudentAttempts(session.userId, lessonId);
     const already = existingAttempts.find((a) => a.questionId === questionId);
+    if (body.practice === true && !already) {
+      return NextResponse.json({error:"Cần hoàn thành câu hỏi trước khi luyện tập."},{status:409});
+    }
     if (already) {
       const progress = await db.getStudentLessonProgress(session.userId, lessonId);
       return NextResponse.json({
