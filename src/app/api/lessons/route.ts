@@ -156,6 +156,14 @@ interface IncomingQuestionInput {
 }
 
 export async function POST(request: Request) {
+  return createLesson(request, false);
+}
+
+export async function PUT(request: Request) {
+  return createLesson(request, true);
+}
+
+async function createLesson(request: Request, checkOnly: boolean) {
   try {
     const session = await getSessionFromCookies();
     if (!session || session.role !== "lecturer") {
@@ -271,6 +279,7 @@ export async function POST(request: Request) {
       } else if (type === "pptx") {
         const manualSlidesJson = String(formData.get("slides") || "[]");
         slides = JSON.parse(manualSlidesJson) as SlideData[];
+        if (formData.has("sourceName")) pptxFileName = String(formData.get("sourceName")).slice(0,255);
       }
     } else {
       const body = await request.json();
@@ -380,7 +389,11 @@ export async function POST(request: Request) {
       updatedAt: now,
     };
 
-    await db.createLesson(lesson, questions);
+    await db.createLesson(lesson, questions, checkOnly);
+    if (checkOnly) return NextResponse.json({
+      checked: true, slides: slides.length, questions: questions.length,
+      postgres: Boolean(process.env.DATABASE_URL)
+    });
 
     return NextResponse.json(
       {
