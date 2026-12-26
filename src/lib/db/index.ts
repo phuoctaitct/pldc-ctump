@@ -41,7 +41,7 @@ const USE_POSTGRES = Boolean(process.env.DATABASE_URL);
 let pgPool: Pool | null = null;
 let pgInitialized = false;
 
-function getPgPool(): Pool {
+export function getPgPool(): Pool {
   if (!pgPool) {
     pgPool = new Pool({
       connectionString: process.env.DATABASE_URL,
