@@ -41,6 +41,8 @@ export function PptxLessonViewer({
   const [progress, setProgress] = useState<LessonProgress | null>(initialProgress);
 
   // Post-lecture quiz runner state
+  const [practice,setPractice] = useState(false);
+  const [hits,setHits] = useState<number | null>(null);
   const [quizStarted, setQuizStarted] = useState(false);
   const [activeQIndex, setActiveQIndex] = useState(0);
   const [countdown, setCountdown] = useState(0);
@@ -90,7 +92,7 @@ export function PptxLessonViewer({
   }, [currentIndex, currentSlide, lesson.id, slides.length, onProgressUpdated]);
 
   const activeQuestion = quizStarted ? questions[activeQIndex] || null : null;
-  const existingAttemptForActive = activeQuestion
+  const existingAttemptForActive = activeQuestion && !practice
     ? attempts.find((a) => a.questionId === activeQuestion.id)
     : undefined;
 
@@ -106,6 +108,7 @@ export function PptxLessonViewer({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          practice,
           questionId: q.id,
           selectedOptionIndex,
           timedOut,
@@ -113,6 +116,22 @@ export function PptxLessonViewer({
         }),
       });
       const data = await res.json();
+      if (practice) {
+        if (!res.ok || !data.alreadyAnswered) {
+          window.alert(data.error || "Không thể kiểm tra đáp án.");
+          setQuizStarted(false);
+          setPractice(false);
+          setHits(null);
+          return;
+        }
+        const correct = !timedOut && selectedOptionIndex === data.correctOptionIndex;
+        if (correct) setHits(n => (n ?? 0) + 1);
+        setFeedback({
+          status: timedOut ? "timed_out" : correct ? "answered_correct" : "answered_wrong",
+          scoreDelta: 0, correctOptionIndex:data.correctOptionIndex, explanation:data.explanation
+        });
+        return;
+      }
       if (res.ok && data.attempt) {
         setAttempts((prev) =>
           prev.some((a) => a.questionId === data.attempt.questionId)
@@ -165,6 +184,7 @@ export function PptxLessonViewer({
       setFeedback(null);
       setCountdown(questions[nextIdx].timeLimitSeconds || lesson.defaultTimeoutSeconds || 10);
     } else {
+      setPractice(false);
       setQuizStarted(false);
     }
   };
@@ -316,8 +336,7 @@ export function PptxLessonViewer({
               Câu hỏi điểm danh chuyên cần sau bài giảng ({attempts.length}/{questions.length})
             </h4>
             <p className="mt-1 text-xs text-slate-500">
-              Xem hết toàn bộ slide để mở khóa bộ câu hỏi do giảng viên giao. Không trả lời kịp giờ
-              sẽ bị trừ điểm chuyên cần.
+              {practice ? "Luyện tập • Không thay đổi điểm chuyên cần." : "Xem hết slide để mở câu hỏi. Hết giờ ở lần làm chính thức sẽ bị trừ điểm."}
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -346,6 +365,11 @@ export function PptxLessonViewer({
             <CheckCircle2 className="h-5 w-5 shrink-0 text-emerald-600" />
             <span>
               Bạn đã hoàn thành toàn bộ {questions.length} câu hỏi chuyên cần của bài giảng này!
+              {hits !== null && <span className="block">Lần luyện tập vừa rồi đúng {hits}/{questions.length} câu.</span>}
+              {questions.length > 0 && <button type="button" className="btn-outline my-2 block"
+                onClick={() => { setHits(0); setPractice(true); startQuiz(); }}>
+                Làm lại để luyện tập (giữ nguyên điểm)
+              </button>}
               Điểm ghi nhận: <strong>{progress?.attendanceScore ?? 0}</strong> điểm.
             </span>
           </div>
@@ -422,7 +446,7 @@ export function PptxLessonViewer({
                     )}
                     <div>
                       <p className="font-bold text-slate-800">
-                        {(feedback?.status || existingAttemptForActive?.status) ===
+                        {practice ? (feedback?.status === "answered_correct" ? "Chính xác!" : feedback?.status === "timed_out" ? "Hết giờ." : "Chưa đúng.") : (feedback?.status || existingAttemptForActive?.status) ===
                         "answered_correct"
                           ? `Chính xác! (+${feedback?.scoreDelta ?? existingAttemptForActive?.scoreDelta} điểm)`
                           : (feedback?.status || existingAttemptForActive?.status) === "timed_out"

@@ -22,7 +22,7 @@ export async function POST(
       db.findUserById(session.userId),
       db.getLessonById(lessonId),
     ]);
-    if (!student || !lesson) {
+    if (!student || student.role !== "student" || student.mustChangePassword || !lesson?.published) {
       return NextResponse.json({ error: "Bài giảng không tồn tại." }, { status: 404 });
     }
     if (!isAllowedForClass(lesson.targetClass, student.className)) {
@@ -58,9 +58,18 @@ export async function POST(
       return NextResponse.json({ error: "Câu hỏi không tồn tại trong bài giảng này." }, { status: 404 });
     }
 
+    if (!Number.isFinite(responseTimeMs) || responseTimeMs > 2147483647 ||
+        (selectedOptionIndex !== null && (!Number.isInteger(selectedOptionIndex) ||
+         selectedOptionIndex < 0 || selectedOptionIndex >= question.options.length))) {
+      return NextResponse.json({error:"Dữ liệu trả lời không hợp lệ."},{status:400});
+    }
+
     // Prevent re-answering to manipulate attendance scores
     const existingAttempts = await db.listStudentAttempts(session.userId, lessonId);
     const already = existingAttempts.find((a) => a.questionId === questionId);
+    if (body.practice === true && !already) {
+      return NextResponse.json({error:"Cần hoàn thành câu hỏi trước khi luyện tập."},{status:409});
+    }
     if (already) {
       const progress = await db.getStudentLessonProgress(session.userId, lessonId);
       return NextResponse.json({
