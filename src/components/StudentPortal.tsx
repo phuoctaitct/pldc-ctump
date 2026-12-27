@@ -743,7 +743,7 @@ export function StudentPortal({
                                 </span>
                                 {lesson.type === "pptx" && (
                                   <span className="rounded-lg bg-slate-100 px-2.5 py-1 font-semibold">
-                                    {lesson.slideCount} slides
+                                    {lesson.slideCount ? lesson.slideCount+" slides" : "PowerPoint"}
                                   </span>
                                 )}
                               </div>

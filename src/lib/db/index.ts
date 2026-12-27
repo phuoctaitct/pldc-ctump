@@ -313,7 +313,12 @@ async function reEncryptExistingPgData(pool: Pool) {
 
   // 2. Encrypt lessons content (description, youtube_url, youtube_id, pptx_file_data, slides)
   const lRows = await pool.query(
-    "SELECT id, description, youtube_url, youtube_id, pptx_file_data, slides FROM lessons"
+    `SELECT id, description, youtube_url, youtube_id, pptx_file_data, slides FROM lessons
+      WHERE (description <> '' AND description NOT LIKE 'enc:v1:%')
+      OR (youtube_url <> '' AND youtube_url NOT LIKE 'enc:v1:%')
+      OR (youtube_id <> '' AND youtube_id NOT LIKE 'enc:v1:%')
+      OR (pptx_file_data <> '' AND pptx_file_data NOT LIKE 'enc:v1:%')
+      OR NOT (slides ? '__enc')`
   );
   for (const r of lRows.rows) {
     const desc = String(r.description || "");
@@ -1379,6 +1384,15 @@ export const db = {
   },
 
   // ---------- LESSONS ----------
+  async lessonHeaders(includeUnpublished:boolean,onlyId?:string):Promise<Array<Lesson & {countHint?:number,hasSource?:boolean}>>{
+    if(!USE_POSTGRES)return ensureLocalDb().lessons.filter(l=>(includeUnpublished||l.published)&&(!onlyId||l.id===onlyId))
+    await ensurePgSchema()
+    const {rows}=await getPgPool().query(`SELECT id,title,chapter,description,type,youtube_url,youtube_id,pptx_file_name,duration_seconds,attendance_points,penalty_points,default_timeout_seconds,target_class,available_from,available_until,published,created_by,created_at,updated_at,
+      pptx_file_data IS NOT NULL AS has_source,slides->>'count' AS count_hint
+      FROM lessons WHERE ($1::boolean OR published) AND ($2::text IS NULL OR id=$2) ORDER BY created_at DESC`,[includeUnpublished,onlyId||null])
+    return rows.map(r=>({...mapPgLesson(r),countHint:Number(r.count_hint)||0,hasSource:r.has_source}))
+  },
+
   async listLessons(includeUnpublished = false): Promise<Lesson[]> {
     if (USE_POSTGRES) {
       await ensurePgSchema();
@@ -1425,7 +1439,7 @@ export const db = {
           lesson.youtubeId ? encryptField(lesson.youtubeId) : null,
           lesson.pptxFileName || null,
           lesson.pptxFileData ? encryptField(lesson.pptxFileData) : null,
-          JSON.stringify(encryptJson(lesson.slides || [])),
+          JSON.stringify({...encryptJson(lesson.slides || []),count:lesson.slides?.length||0}),
           lesson.durationSeconds,
           lesson.attendancePoints,
           lesson.penaltyPoints,
@@ -1494,7 +1508,7 @@ export const db = {
           lesson.youtubeId ? encryptField(lesson.youtubeId) : null,
           lesson.pptxFileName || null,
           lesson.pptxFileData ? encryptField(lesson.pptxFileData) : null,
-          JSON.stringify(encryptJson(lesson.slides || [])),
+          JSON.stringify({...encryptJson(lesson.slides || []),count:lesson.slides?.length||0}),
           lesson.durationSeconds,
           lesson.attendancePoints,
           lesson.penaltyPoints,

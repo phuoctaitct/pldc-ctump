@@ -30,7 +30,7 @@ export async function GET(request: Request) {
 
     const isLecturer = currentUser.role === "lecturer";
     const [allLessons, allQuestions, allStudents, allProgress] = await Promise.all([
-      db.listLessons(isLecturer),
+      db.lessonHeaders(isLecturer),
       db.listAllQuestions(),
       isLecturer ? db.listStudents() : Promise.resolve([]),
       isLecturer ? db.listAllProgress() : Promise.resolve([]),
@@ -50,7 +50,7 @@ export async function GET(request: Request) {
       (a, b) => a.localeCompare(b, "vi", { numeric: true })
     );
 
-    const enriched = lessons.map((lesson) => {
+    const enriched = lessons.map(({countHint,hasSource,...lesson}) => {
       const qs = allQuestions.filter((q) => q.lessonId === lesson.id);
       const progress = isLecturer
         ? null
@@ -93,12 +93,12 @@ export async function GET(request: Request) {
 
       return {
         ...(isLecturer
-          ? { ...lesson, pptxFileData: undefined, hasPptxDownload: Boolean(lesson.pptxFileData) }
+          ? { ...lesson, pptxFileData: undefined, hasPptxDownload: hasSource??Boolean(lesson.pptxFileData) }
           : { ...studentSafeLesson, hasPptxDownload: false }),
         slides: [],
         scheduleStatus: getLessonScheduleStatus(lesson),
         unstudiedStats,
-        slideCount: lesson.slides?.length || 0,
+        slideCount: countHint||lesson.slides?.length||0,
         questionCount: qs.length,
         myProgress: progress,
       };

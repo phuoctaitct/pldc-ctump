@@ -6,6 +6,12 @@ import { parsePptxBuffer } from "@/lib/pptx-parser";
 import { extractYouTubeId, getSessionFromCookies } from "@/lib/security";
 import type { Question } from "@/lib/types";
 
+let mediaCache:{id:string;stamp:string;assets:string[]}|undefined
+function imageReply(uri?:string){
+ const match=uri?.match(/^data:(image\/(?:png|jpeg|gif|webp|svg\+xml));base64,/i)
+ if(!match||!uri)return new Response(null,{status:404})
+ return new Response(new Uint8Array(Buffer.from(uri.slice(match[0].length),'base64')),{headers:{'Content-Type':match[1],'Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; sandbox",'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff'}})
+}
 let recent:{key:string;slides:import('@/lib/types').SlideData[]}|undefined
 export async function GET(
   _request: Request,
@@ -25,7 +31,10 @@ export async function GET(
     }
 
     const { id } = await context.params;
-    let lesson = await db.getLessonById(id);
+    const img=new URL(_request.url).searchParams.get('media')
+    const cached=img!==null&&mediaCache?.id===id?mediaCache:undefined
+    let lesson = cached?(await db.lessonHeaders(true,id))[0]:await db.getLessonById(id);
+    if(cached&&lesson?.updatedAt!==cached.stamp)lesson=await db.getLessonById(id);
     if (!lesson || (!lesson.published && user.role !== "lecturer")) {
       return NextResponse.json({ error: "Không tìm thấy bài giảng." }, { status: 404 });
     }
@@ -64,6 +73,7 @@ export async function GET(
       }
     }
 
+    if(cached&&cached.stamp===lesson.updatedAt&&img!==null)return imageReply(cached.assets[Number(img)])
     // Never rewrite a stored lesson during a student read.
     if(lesson.type==='pptx'){
       if(lesson.pptxFileData&&!lesson.slides.some(x=>x.layout?.revision===2)){
@@ -89,12 +99,8 @@ export async function GET(
         elements:s.layout.elements.map(el=>({...el,imageSrc:src(el.imageSrc)}))
       }:undefined}))}
       const media=new URL(_request.url).searchParams.get('media')
-      if(media!==null){
-        const uri=assets[Number(media)]
-        const match=uri?.match(/^data:(image\/(?:png|jpeg|gif|webp|svg\+xml));base64,/i)
-        if(!match)return new Response(null,{status:404})
-        return new Response(new Uint8Array(Buffer.from(uri.slice(match[0].length),'base64')),{headers:{'Content-Type':match[1],'Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; sandbox",'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff'}})
-      }
+      mediaCache={id,stamp:lesson.updatedAt,assets}
+      if(media!==null)return imageReply(assets[Number(media)])
     }
     const questions = await db.listQuestionsByLesson(id);
     const {

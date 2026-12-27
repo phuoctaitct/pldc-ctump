@@ -274,7 +274,7 @@ export function LecturerPortal({
       const data = await res.json();
       setLessons(data.lessons || []);
       setChapters(data.chapters || []);
-    }
+    }else{setLessonFeedback({type:"err",text:"Không đọc được danh sách. Hãy tải lại trang."})}
   }, [lessonSearch, lessonTypeFilter, lessonChapterFilter]);
 
   const loadClasses = useCallback(async () => {
@@ -1310,7 +1310,7 @@ export function LecturerPortal({
                             </span>
                             {l.type === "pptx" && (
                               <span className="rounded-lg bg-slate-100 px-2.5 py-1">
-                                {l.slideCount} slides
+                                {l.slideCount ? l.slideCount+" slides" : "PowerPoint"}
                               </span>
                             )}
                           </div>
