@@ -133,9 +133,10 @@ export function StudentPortal({
   const [pwMsg, setPwMsg] = useState<{ type: "ok" | "err"; text: string } | null>(null);
   const [onlineCount, setOnlineCount] = useState<number>(1);
 
-  // Presence heartbeat every 25s so lecturer & classmates see live Online status
+  // Presence heartbeat every 75s (skips hidden tabs to save DB load under 400 concurrent students)
   useEffect(() => {
     const ping = () => {
+      if (document.hidden) return;
       fetch("/api/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -148,7 +149,7 @@ export function StudentPortal({
         .catch(() => {});
     };
     ping();
-    const timer = setInterval(ping, 25000);
+    const timer = setInterval(ping, 75000);
     return () => clearInterval(timer);
   }, []);
 

@@ -229,9 +229,10 @@ export function LecturerPortal({
   const [studentNotice, setStudentNotice] = useState<string | null>(null);
   const [onlineCount, setOnlineCount] = useState<number>(1);
 
-  // Presence heartbeat every 25s so lecturer sees live Online students count
+  // Presence heartbeat every 75s (skips hidden tabs to minimize DB load)
   useEffect(() => {
     const ping = () => {
+      if (document.hidden) return;
       fetch("/api/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -244,7 +245,7 @@ export function LecturerPortal({
         .catch(() => {});
     };
     ping();
-    const timer = setInterval(ping, 25000);
+    const timer = setInterval(ping, 75000);
     return () => clearInterval(timer);
   }, []);
 

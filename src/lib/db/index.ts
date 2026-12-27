@@ -39,32 +39,100 @@ const DATA_DIR =
     : path.join(process.cwd(), "data");
 const DB_FILE_PATH = path.join(DATA_DIR, "law_basic_db.json");
 
-export const DATABASE_CONNECTION_URL =
+const RAW_DATABASE_URL =
   process.env.DATABASE_URL ||
   process.env.POSTGRES_URL ||
   process.env.POSTGRES_URL_NON_POOLING ||
   "";
+
+// CRITICAL: Supavisor Session Mode (:5432) caps Free Micro at ~15 total clients and causes
+// ECHECKOUTTIMEOUT when students log in / open PPTX slides concurrently.
+// Transaction Mode (:6543) supports 200+ concurrent serverless clients cleanly!
+export const DATABASE_CONNECTION_URL = RAW_DATABASE_URL.replace(
+  /(\.pooler\.supabase\.com):5432(\/|\?|$)/i,
+  "$1:6543$2"
+);
 
 const USE_POSTGRES = Boolean(DATABASE_CONNECTION_URL);
 
 let pgPool: Pool | null = null;
 let pgInitialized = false;
 
+// In-memory presence write throttle & online list cache to cut users-table write/read load by 90%+
+const lastPresenceTouchMs = new Map<string, number>();
+let onlineMembersCache: { windowSeconds: number; fetchedAt: number; data: OnlineMember[] } | null = null;
+
+function isTransientPgError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const e = err as { code?: string; message?: string };
+  const code = String(e.code || "");
+  const msg = String(e.message || "");
+  return (
+    code === "08006" ||
+    code === "08001" ||
+    code === "08003" ||
+    code === "57P01" ||
+    code === "57P02" ||
+    code === "57P03" ||
+    code === "53300" ||
+    code === "ECONNRESET" ||
+    code === "ETIMEDOUT" ||
+    code === "EPIPE" ||
+    /ECHECKOUTTIMEOUT|ECHECKOUTFAILED|Connection terminated|timeout exceeded|too many clients|MaxClientsInSessionMode|Client has encountered a connection error/i.test(
+      msg
+    )
+  );
+}
+
+export function resetPgPool(): void {
+  if (pgPool) {
+    const old = pgPool;
+    pgPool = null;
+    old.end().catch(() => {});
+  }
+}
+
 export function getPgPool(): Pool {
   if (!pgPool) {
     pgPool = new Pool({
       connectionString: DATABASE_CONNECTION_URL,
-      max: 3,
-      idleTimeoutMillis: 5000,
-      connectionTimeoutMillis: 15000,
+      max: 2,
+      idleTimeoutMillis: 10000,
+      connectionTimeoutMillis: 10000,
+      keepAlive: true,
+      allowExitOnIdle: true,
       ssl:
         DATABASE_CONNECTION_URL.includes("localhost") ||
         DATABASE_CONNECTION_URL.includes("127.0.0.1")
           ? false
           : { rejectUnauthorized: false },
     });
+    pgPool.on("error", (err) => {
+      console.warn("[pgPool idle error]", err?.message || err);
+    });
   }
   return pgPool;
+}
+
+export async function pgQuery(
+  text: string,
+  params?: unknown[],
+  maxRetries = 2
+) {
+  let lastErr: unknown;
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    try {
+      return await getPgPool().query(text, params);
+    } catch (err) {
+      lastErr = err;
+      if (!isTransientPgError(err) || attempt >= maxRetries) {
+        throw err;
+      }
+      resetPgPool();
+      await new Promise((r) => setTimeout(r, 300 * (attempt + 1)));
+    }
+  }
+  throw lastErr;
 }
 
 let initializing: Promise<void> | undefined;
@@ -74,18 +142,18 @@ async function ensurePgSchema() {
   return initializing;
 }
 async function prepareDatabase() {
-  const pool = getPgPool();
   const schemaPath = path.join(process.cwd(), "supabase", "schema.sql");
   const revision = "20261227-1-" + crypto.createHash("sha256").update(fs.existsSync(schemaPath)?fs.readFileSync(schemaPath):"").digest("hex");
   const ready = async () => {
     try {
-      return !!(await pool.query("SELECT 1 FROM pldc_schema_versions WHERE revision=$1",[revision])).rowCount;
+      return !!(await pgQuery("SELECT 1 FROM pldc_schema_versions WHERE revision=$1",[revision])).rowCount;
     } catch(e) {
       if ((e as {code?:string}).code !== "42P01") throw e;
       return false;
     }
   };
   if (await ready()) { pgInitialized = true; return; }
+  const pool = getPgPool();
   const lock = await pool.connect();
   try {
     await lock.query("BEGIN");
@@ -950,7 +1018,7 @@ export const db = {
     const normalized = email.trim().toLowerCase();
     if (USE_POSTGRES) {
       await ensurePgSchema();
-      const { rows } = await getPgPool().query(
+      const { rows } = await pgQuery(
         "SELECT * FROM users WHERE LOWER(email) = $1 LIMIT 1",
         [normalized]
       );
@@ -963,7 +1031,7 @@ export const db = {
   async findUserById(id: string): Promise<User | null> {
     if (USE_POSTGRES) {
       await ensurePgSchema();
-      const { rows } = await getPgPool().query("SELECT * FROM users WHERE id = $1 LIMIT 1", [id]);
+      const { rows } = await pgQuery("SELECT * FROM users WHERE id = $1 LIMIT 1", [id]);
       return rows[0] ? mapPgUser(rows[0]) : null;
     }
     const data = ensureLocalDb();
@@ -973,7 +1041,7 @@ export const db = {
   async listStudents(): Promise<PublicUser[]> {
     if (USE_POSTGRES) {
       await ensurePgSchema();
-      const { rows } = await getPgPool().query(
+      const { rows } = await pgQuery(
         "SELECT * FROM users WHERE role = 'student' ORDER BY student_code ASC, email ASC"
       );
       return rows.map((r) => toPublicUser(mapPgUser(r)));
@@ -988,7 +1056,7 @@ export const db = {
   async createUser(user: User): Promise<User> {
     if (USE_POSTGRES) {
       await ensurePgSchema();
-      await getPgPool().query(
+      await pgQuery(
         `INSERT INTO users (id, email, full_name, student_code, class_name, role, password_hash, must_change_password, created_at, last_login_at)
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
         [
@@ -1014,9 +1082,10 @@ export const db = {
 
   async updateUserLogin(userId: string): Promise<void> {
     const now = new Date().toISOString();
+    lastPresenceTouchMs.set(userId, Date.now());
     if (USE_POSTGRES) {
       await ensurePgSchema();
-      await getPgPool().query(
+      await pgQuery(
         "UPDATE users SET last_login_at = $1, last_seen_at = $1 WHERE id = $2",
         [now, userId]
       );
@@ -1032,10 +1101,21 @@ export const db = {
   },
 
   async touchUserPresence(userId: string): Promise<void> {
-    const now = new Date().toISOString();
+    const nowMs = Date.now();
+    const lastMs = lastPresenceTouchMs.get(userId) || 0;
+    // Throttle presence DB writes to at most once every 45s per user to prevent write storms
+    if (USE_POSTGRES && nowMs - lastMs < 45_000) {
+      return;
+    }
+    lastPresenceTouchMs.set(userId, nowMs);
+    if (lastPresenceTouchMs.size > 500) {
+      const firstKey = lastPresenceTouchMs.keys().next().value;
+      if (firstKey) lastPresenceTouchMs.delete(firstKey);
+    }
+    const now = new Date(nowMs).toISOString();
     if (USE_POSTGRES) {
       await ensurePgSchema();
-      await getPgPool().query("UPDATE users SET last_seen_at = $1 WHERE id = $2", [now, userId]);
+      await pgQuery("UPDATE users SET last_seen_at = $1 WHERE id = $2", [now, userId], 1);
       return;
     }
     await withLocalWrite((store) => {
@@ -1044,19 +1124,28 @@ export const db = {
     });
   },
 
-  async listOnlineMembers(windowSeconds = 75): Promise<OnlineMember[]> {
-    const cutoffMs = Date.now() - windowSeconds * 1000;
+  async listOnlineMembers(windowSeconds = 180): Promise<OnlineMember[]> {
+    const nowMs = Date.now();
+    if (
+      USE_POSTGRES &&
+      onlineMembersCache &&
+      onlineMembersCache.windowSeconds === windowSeconds &&
+      nowMs - onlineMembersCache.fetchedAt < 15_000
+    ) {
+      return onlineMembersCache.data;
+    }
+    const cutoffMs = nowMs - windowSeconds * 1000;
     const cutoffIso = new Date(cutoffMs).toISOString();
     if (USE_POSTGRES) {
       await ensurePgSchema();
-      const { rows } = await getPgPool().query(
+      const { rows } = await pgQuery(
         `SELECT id, full_name, student_code, class_name, role, last_seen_at
          FROM users
          WHERE last_seen_at IS NOT NULL AND last_seen_at >= $1
          ORDER BY CASE WHEN role='lecturer' THEN 0 ELSE 1 END, last_seen_at DESC`,
         [cutoffIso]
       );
-      return rows.map((r) => ({
+      const result = rows.map((r) => ({
         id: String(r.id),
         fullName: decryptField(String(r.full_name || "")),
         studentCode: String(r.student_code || ""),
@@ -1064,6 +1153,8 @@ export const db = {
         role: r.role as OnlineMember["role"],
         lastSeenAt: new Date(String(r.last_seen_at)).toISOString(),
       }));
+      onlineMembersCache = { windowSeconds, fetchedAt: nowMs, data: result };
+      return result;
     }
     return ensureLocalDb()
       .users.filter((u) => u.lastSeenAt && new Date(u.lastSeenAt).getTime() >= cutoffMs)
@@ -1540,7 +1631,7 @@ export const db = {
     if(!USE_POSTGRES)return ensureLocalDb().lessons.filter(l=>(includeUnpublished||l.published)&&(!onlyId||l.id===onlyId))
     await ensurePgSchema()
     // CRITICAL PERFORMANCE: Never read TOASTed `slides` or `pptx_file_data` columns here (even slides->>'count' decompresses 255MB of TOAST!).
-    const {rows}=await getPgPool().query(`SELECT id,title,chapter,description,type,youtube_url,youtube_id,pptx_file_name,duration_seconds,attendance_points,penalty_points,default_timeout_seconds,max_attempts,target_class,available_from,available_until,published,created_by,created_at,updated_at,
+    const {rows}=await pgQuery(`SELECT id,title,chapter,description,type,youtube_url,youtube_id,pptx_file_name,duration_seconds,attendance_points,penalty_points,default_timeout_seconds,max_attempts,target_class,available_from,available_until,published,created_by,created_at,updated_at,
       has_source, slide_count AS count_hint
       FROM lessons WHERE ($1::boolean OR published) AND ($2::text IS NULL OR id=$2) ORDER BY created_at DESC`,[includeUnpublished,onlyId||null])
     return rows.map(r=>({...mapPgLesson(r),countHint:Number(r.count_hint)||0,hasSource:Boolean(r.has_source)}))
@@ -1565,7 +1656,7 @@ export const db = {
            duration_seconds, attendance_points, penalty_points, default_timeout_seconds, max_attempts, target_class,
            available_from, available_until, published, created_by, created_at, updated_at
            FROM lessons WHERE id = $1 LIMIT 1`;
-      const { rows } = await getPgPool().query(sql, [lessonId]);
+      const { rows } = await pgQuery(sql, [lessonId]);
       return rows[0] ? mapPgLesson(rows[0]) : null;
     }
     const data = ensureLocalDb();

@@ -46,7 +46,9 @@ export function ClassroomChatPanel({
 
   useEffect(() => {
     void loadRoom();
-    const timer = setInterval(() => void loadRoom(), 5000);
+    const timer = setInterval(() => {
+      if (!document.hidden) void loadRoom();
+    }, 8000);
     return () => clearInterval(timer);
   }, [loadRoom]);
 

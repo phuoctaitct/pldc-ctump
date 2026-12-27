@@ -35,7 +35,7 @@ export async function GET(request: Request) {
       user.role === "student" && !room.startsWith("dm:")
         ? db.listChatMessagesForStudentClass(user.className, 80)
         : db.listChatMessages(room, 80),
-      db.listOnlineMembers(75),
+      db.listOnlineMembers(180),
       user.role === "lecturer" ? db.listClassrooms() : Promise.resolve([]),
       user.role === "lecturer" ? db.listStudents() : Promise.resolve([]),
     ]);
@@ -113,7 +113,7 @@ export async function POST(request: Request) {
     const body = await request.json();
     // Heartbeat-only ping
     if (body.heartbeatOnly) {
-      const online = await db.listOnlineMembers(75);
+      const online = await db.listOnlineMembers(180);
       const visibleCount =
         user.role === "lecturer"
           ? online.length

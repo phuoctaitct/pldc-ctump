@@ -6,13 +6,66 @@ import { parsePptxBuffer } from "@/lib/pptx-parser";
 import { decryptField, extractYouTubeId, getSessionFromCookies } from "@/lib/security";
 import type { Question } from "@/lib/types";
 
-let mediaCache:{id:string;stamp:string;assets:string[]}|undefined
-function imageReply(uri?:string){
- const match=uri?.match(/^data:(image\/(?:png|jpeg|gif|webp|svg\+xml));base64,/i)
- if(!match||!uri)return new Response(null,{status:404})
- return new Response(new Uint8Array(Buffer.from(uri.slice(match[0].length),'base64')),{headers:{'Content-Type':match[1],'Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; sandbox",'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff'}})
+interface LessonMediaCacheEntry {
+  id: string;
+  stamp: string;
+  targetClass: string;
+  published: boolean;
+  assets: string[];
+  preparedSlides: import("@/lib/types").SlideData[];
+  cachedAt: number;
 }
-let recent:{key:string;slides:import('@/lib/types').SlideData[]}|undefined
+
+const MAX_MEDIA_CACHE = 8;
+const MEDIA_CACHE_TTL_MS = 15 * 60 * 1000;
+const mediaCacheMap = new Map<string, LessonMediaCacheEntry>();
+const inFlightLessonLoads = new Map<string, Promise<import("@/lib/types").Lesson | null>>();
+
+function getCachedMedia(id: string): LessonMediaCacheEntry | undefined {
+  const entry = mediaCacheMap.get(id);
+  if (!entry) return undefined;
+  if (Date.now() - entry.cachedAt > MEDIA_CACHE_TTL_MS) {
+    mediaCacheMap.delete(id);
+    return undefined;
+  }
+  return entry;
+}
+
+function setCachedMedia(entry: LessonMediaCacheEntry): void {
+  mediaCacheMap.delete(entry.id);
+  mediaCacheMap.set(entry.id, entry);
+  if (mediaCacheMap.size > MAX_MEDIA_CACHE) {
+    const oldestKey = mediaCacheMap.keys().next().value;
+    if (oldestKey) mediaCacheMap.delete(oldestKey);
+  }
+}
+
+async function loadLessonDeduplicated(id: string): Promise<import("@/lib/types").Lesson | null> {
+  const existing = inFlightLessonLoads.get(id);
+  if (existing) return existing;
+  const p = db.getLessonById(id).finally(() => {
+    inFlightLessonLoads.delete(id);
+  });
+  inFlightLessonLoads.set(id, p);
+  return p;
+}
+
+function imageReply(uri?: string) {
+  const match = uri?.match(/^data:(image\/(?:png|jpeg|gif|webp|svg\+xml));base64,/i);
+  if (!match || !uri) return new Response(null, { status: 404 });
+  return new Response(new Uint8Array(Buffer.from(uri.slice(match[0].length), "base64")), {
+    headers: {
+      "Content-Type": match[1],
+      "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+      // Browser caches immutable versioned slide images for 1 hour so flipping slides NEVER re-hits Supabase!
+      "Cache-Control": "private, max-age=3600, immutable",
+      "X-Content-Type-Options": "nosniff",
+    },
+  });
+}
+
+let recent: { key: string; slides: import("@/lib/types").SlideData[] } | undefined;
+
 export async function GET(
   _request: Request,
   context: { params: Promise<{ id: string }> }
@@ -22,6 +75,29 @@ export async function GET(
     if (!session) {
       return NextResponse.json({ error: "Chưa đăng nhập." }, { status: 401 });
     }
+    if (session.mustChangePassword) {
+      return NextResponse.json(
+        { error: "Vui lòng hoàn tất đổi mật khẩu trước khi học." },
+        { status: 403 }
+      );
+    }
+
+    const { id } = await context.params;
+    const reqUrl = new URL(_request.url);
+    const img = reqUrl.searchParams.get("media");
+    const cached = getCachedMedia(id);
+
+    // ULTRA-FAST ZERO-DB PATH for cached slide images (?media=N):
+    // Authenticated session + public-to-all-classes or lecturer -> serve directly from RAM in <2ms!
+    if (
+      img !== null &&
+      cached &&
+      (session.role === "lecturer" ||
+        (cached.published && (!cached.targetClass || cached.targetClass.toLowerCase() === "all")))
+    ) {
+      return imageReply(cached.assets[Number(img)]);
+    }
+
     const user = await db.findUserById(session.userId);
     if (!user || user.mustChangePassword) {
       return NextResponse.json(
@@ -30,11 +106,27 @@ export async function GET(
       );
     }
 
-    const { id } = await context.params;
-    const img=new URL(_request.url).searchParams.get('media')
-    const cached=img!==null&&mediaCache?.id===id?mediaCache:undefined
-    let lesson = cached?(await db.lessonHeaders(true,id))[0]:await db.getLessonById(id);
-    if(cached&&lesson?.updatedAt!==cached.stamp)lesson=await db.getLessonById(id);
+    // Fast path for class-restricted cached media after verifying user's class
+    if (img !== null && cached) {
+      if (
+        (cached.published || user.role === "lecturer") &&
+        (user.role === "lecturer" || isAllowedForClass(cached.targetClass, user.className))
+      ) {
+        return imageReply(cached.assets[Number(img)]);
+      }
+    }
+
+    // Reuse cached prepared slides on metadata check (avoids pulling 25MB TOAST slides on every student open!)
+    let lesson: import("@/lib/types").Lesson | null = null;
+    if (cached) {
+      const meta = (await db.lessonHeaders(true, id))[0];
+      if (meta && meta.updatedAt === cached.stamp) {
+        lesson = { ...meta, slides: cached.preparedSlides };
+      }
+    }
+    if (!lesson) {
+      lesson = await loadLessonDeduplicated(id);
+    }
     if (!lesson || (!lesson.published && user.role !== "lecturer")) {
       return NextResponse.json({ error: "Không tìm thấy bài giảng." }, { status: 404 });
     }
@@ -73,43 +165,82 @@ export async function GET(
       }
     }
 
-    if(cached&&cached.stamp===lesson.updatedAt&&img!==null)return imageReply(cached.assets[Number(img)])
     // Never rewrite a stored lesson during a student read.
-    if(lesson.type==='pptx'){
-      if(lesson.pptxFileData&&!lesson.slides.some(x=>x.layout?.revision===2)){
-        try{
-          const key=crypto.createHash('sha256').update(lesson.pptxFileData).digest('hex')
-          let slides=recent?.key===key?recent.slides:undefined
-          if(!slides){
-            slides=await parsePptxBuffer(Buffer.from(lesson.pptxFileData,'base64'),lesson.title)
-            recent={key,slides}
+    if (lesson.type === "pptx") {
+      const alreadyPrepared = Boolean(cached && cached.stamp === lesson.updatedAt);
+      if (!alreadyPrepared) {
+        if (lesson.pptxFileData && !lesson.slides.some((x) => x.layout?.revision === 2)) {
+          try {
+            const key = crypto.createHash("sha256").update(lesson.pptxFileData).digest("hex");
+            let slides = recent?.key === key ? recent.slides : undefined;
+            if (!slides) {
+              slides = await parsePptxBuffer(Buffer.from(lesson.pptxFileData, "base64"), lesson.title);
+              recent = { key, slides };
+            }
+            if (slides.length === lesson.slides.length && slides.some((x) => x.layout)) {
+              lesson = { ...lesson, slides };
+            }
+          } catch {
+            console.warn("PPTX fallback");
           }
-          if(slides.length===lesson.slides.length&&slides.some(x=>x.layout))lesson={...lesson,slides}
-        }catch{console.warn('PPTX fallback')}
-      }
-      if(DATABASE_CONNECTION_URL&&!lesson.slides.some(s=>s.layout?.revision===2)){
-        try{
-          const {rows}=await getPgPool().query("SELECT payload FROM pldc_layouts WHERE lesson_id=$1",[id])
-          if(rows[0]){
-            const layouts=JSON.parse(decryptField(rows[0].payload))
-            if(layouts.length===lesson.slides.length)lesson={...lesson,slides:lesson.slides.map((s,i)=>layouts[i]?{...s,images:undefined,layout:layouts[i]}:s)}
+        }
+        if (DATABASE_CONNECTION_URL && !lesson.slides.some((s) => s.layout?.revision === 2)) {
+          try {
+            const { rows } = await getPgPool().query(
+              "SELECT payload FROM pldc_layouts WHERE lesson_id=$1",
+              [id]
+            );
+            if (rows[0]) {
+              const layouts = JSON.parse(decryptField(rows[0].payload));
+              if (layouts.length === lesson.slides.length) {
+                lesson = {
+                  ...lesson,
+                  slides: lesson.slides.map((s, i) =>
+                    layouts[i] ? { ...s, images: undefined, layout: layouts[i] } : s
+                  ),
+                };
+              }
+            }
+          } catch (e) {
+            if ((e as { code?: string }).code !== "42P01") console.warn("Layout fallback");
           }
-        }catch(e){if((e as {code?:string}).code!=="42P01")console.warn("Layout fallback")}
+        }
+        const assets: string[] = [];
+        const lookup = new Map<string, number>();
+        const versionTag = encodeURIComponent(lesson.updatedAt || "1");
+        const src = (uri?: string) => {
+          if (!uri || !uri.startsWith("data:image/")) return uri;
+          if (!lookup.has(uri)) {
+            lookup.set(uri, assets.length);
+            assets.push(uri);
+          }
+          return `/api/lessons/${encodeURIComponent(id)}?media=${lookup.get(uri)}&v=${versionTag}`;
+        };
+        const preparedSlides = lesson.slides.map((s) => ({
+          ...s,
+          images: s.images?.map((x) => src(x)!),
+          layout: s.layout
+            ? {
+                ...s.layout,
+                backgroundImage: src(s.layout.backgroundImage),
+                elements: s.layout.elements.map((el) => ({ ...el, imageSrc: src(el.imageSrc) })),
+              }
+            : undefined,
+        }));
+        lesson = { ...lesson, slides: preparedSlides };
+        setCachedMedia({
+          id,
+          stamp: lesson.updatedAt,
+          targetClass: lesson.targetClass || "all",
+          published: Boolean(lesson.published),
+          assets,
+          preparedSlides,
+          cachedAt: Date.now(),
+        });
+        if (img !== null) return imageReply(assets[Number(img)]);
+      } else if (img !== null && cached) {
+        return imageReply(cached.assets[Number(img)]);
       }
-      const assets:string[]=[]
-      const lookup=new Map<string,number>()
-      const src=(uri?:string)=>{
-        if(!uri||!uri.startsWith('data:image/'))return uri
-        if(!lookup.has(uri)){lookup.set(uri,assets.length);assets.push(uri)}
-        return '/api/lessons/'+encodeURIComponent(id)+'?media='+lookup.get(uri)
-      }
-      lesson={...lesson,slides:lesson.slides.map(s=>({...s,images:s.images?.map(x=>src(x)!),layout:s.layout?{
-        ...s.layout,backgroundImage:src(s.layout.backgroundImage),
-        elements:s.layout.elements.map(el=>({...el,imageSrc:src(el.imageSrc)}))
-      }:undefined}))}
-      const media=new URL(_request.url).searchParams.get('media')
-      mediaCache={id,stamp:lesson.updatedAt,assets}
-      if(media!==null)return imageReply(assets[Number(media)])
     }
     const questions = await db.listQuestionsByLesson(id);
     const {

@@ -49,19 +49,40 @@ export function AuthGate({ user, onAuthenticated, onLogout }: AuthGateProps) {
 
     setLoading(true);
     try {
-      const res = await fetch("/api/auth/login", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email: trimmed, password }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setError(data.error || "Đăng nhập thất bại.");
-      } else {
-        onAuthenticated(data.user);
+      let lastData: { user?: PublicUser; error?: string } | null = null;
+      let lastStatus = 0;
+
+      // Transparently auto-retry up to 2 times if the database pooler hits a brief cold-start or spike
+      for (let attempt = 0; attempt < 3; attempt++) {
+        try {
+          const res = await fetch("/api/auth/login", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ email: trimmed, password }),
+          });
+          lastStatus = res.status;
+          lastData = await res.json().catch(() => ({}));
+          if (res.ok && lastData?.user) {
+            onAuthenticated(lastData.user);
+            return;
+          }
+          // Only retry on transient 5xx server/pooler errors, never on 400/401/429
+          if (res.status < 500 || attempt === 2) {
+            break;
+          }
+        } catch {
+          lastStatus = 0;
+          if (attempt === 2) break;
+        }
+        await new Promise((r) => setTimeout(r, attempt === 0 ? 700 : 1500));
       }
-    } catch {
-      setError("Lỗi kết nối máy chủ. Vui lòng thử lại.");
+
+      setError(
+        lastData?.error ||
+          (lastStatus === 0
+            ? "Lỗi kết nối máy chủ. Vui lòng kiểm tra mạng và thử lại."
+            : "Đăng nhập thất bại. Vui lòng thử lại.")
+      );
     } finally {
       setLoading(false);
     }
