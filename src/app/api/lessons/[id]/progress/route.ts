@@ -14,7 +14,7 @@ export async function POST(
     const { id } = await context.params;
     const [student, lesson] = await Promise.all([
       db.findUserById(session.userId),
-      db.getLessonById(id),
+      db.getLessonMetaById(id),
     ]);
     if (!student || !lesson || !isAllowedForClass(lesson.targetClass, student.className)) {
       return NextResponse.json({ error: "Không có quyền truy cập bài giảng này." }, { status: 403 });

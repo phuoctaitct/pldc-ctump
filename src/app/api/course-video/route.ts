@@ -1,8 +1,8 @@
-import {db,getPgPool,isAllowedForClass,getLessonScheduleStatus} from '@/lib/db'
+import {DATABASE_CONNECTION_URL,db,getPgPool,isAllowedForClass,getLessonScheduleStatus} from '@/lib/db'
 import {getSessionFromCookies,sealLecture,readLecture} from '@/lib/security'
 const partsCache=new Map<string,Buffer>()
 function ceiling(){
- const host=new URL(process.env.DATABASE_URL!).hostname
+ const host=new URL(DATABASE_CONNECTION_URL).hostname
  return host.endsWith('.neon.tech')?800:455
 }
 const step=2*1024*1024
@@ -12,7 +12,7 @@ async function access(req:Request,write:boolean){
  const session=await getSessionFromCookies()
  const u=session&&await db.findUserById(session.userId)
  const url=new URL(req.url),id=url.searchParams.get('id')||''
- if(!u||u.mustChangePassword||!process.env.DATABASE_URL||!/^pldc-pptx-2-[23]$/.test(id))return null
+ if(!u||u.mustChangePassword||!DATABASE_CONNECTION_URL||!/^pldc-pptx-2-[23]$/.test(id))return null
  const l=(await db.lessonHeaders(true,id))[0]
  if(!l||!(u.role==='lecturer'?l.createdBy===u.id:!write&&u.role==='student'&&l.published&&isAllowedForClass(l.targetClass,u.className)&&getLessonScheduleStatus(l)==='open'))return null
  const pool=getPgPool()

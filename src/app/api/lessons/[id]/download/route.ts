@@ -14,7 +14,7 @@ export async function GET(
     );
   }
   const { id } = await context.params;
-  const lesson = await db.getLessonById(id);
+  const lesson = await db.getLessonById(id, true);
   if (!lesson || !lesson.pptxFileData) {
     return NextResponse.json({ error: "Bài giảng này chưa có tệp PPTX gốc để tải." }, { status: 404 });
   }

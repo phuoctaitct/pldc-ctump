@@ -36,7 +36,13 @@ const DATA_DIR =
     : path.join(process.cwd(), "data");
 const DB_FILE_PATH = path.join(DATA_DIR, "law_basic_db.json");
 
-const USE_POSTGRES = Boolean(process.env.DATABASE_URL);
+export const DATABASE_CONNECTION_URL =
+  process.env.DATABASE_URL ||
+  process.env.POSTGRES_URL ||
+  process.env.POSTGRES_URL_NON_POOLING ||
+  "";
+
+const USE_POSTGRES = Boolean(DATABASE_CONNECTION_URL);
 
 let pgPool: Pool | null = null;
 let pgInitialized = false;
@@ -44,10 +50,13 @@ let pgInitialized = false;
 export function getPgPool(): Pool {
   if (!pgPool) {
     pgPool = new Pool({
-      connectionString: process.env.DATABASE_URL,
+      connectionString: DATABASE_CONNECTION_URL,
+      max: 5,
+      idleTimeoutMillis: 15000,
+      connectionTimeoutMillis: 10000,
       ssl:
-        process.env.DATABASE_URL?.includes("localhost") ||
-        process.env.DATABASE_URL?.includes("127.0.0.1")
+        DATABASE_CONNECTION_URL.includes("localhost") ||
+        DATABASE_CONNECTION_URL.includes("127.0.0.1")
           ? false
           : { rejectUnauthorized: false },
     });
@@ -1425,26 +1434,25 @@ export const db = {
   },
 
   async listLessons(includeUnpublished = false): Promise<Lesson[]> {
-    if (USE_POSTGRES) {
-      await ensurePgSchema();
-      const sql = includeUnpublished
-        ? "SELECT * FROM lessons ORDER BY created_at DESC"
-        : "SELECT * FROM lessons WHERE published = TRUE ORDER BY created_at DESC";
-      const { rows } = await getPgPool().query(sql);
-      return rows.map(mapPgLesson);
-    }
-    const data = ensureLocalDb();
-    return data.lessons
-      .filter((l) => (includeUnpublished ? true : l.published))
-      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    // EGRESS OPTIMIZATION: Never SELECT heavy `slides` or `pptx_file_data` columns for list/stats callers!
+    return this.lessonHeaders(includeUnpublished);
   },
 
-  async getLessonById(lessonId: string): Promise<Lesson | null> {
+  async getLessonMetaById(lessonId: string): Promise<(Lesson & { countHint?: number; hasSource?: boolean }) | null> {
+    const rows = await this.lessonHeaders(true, lessonId);
+    return rows[0] || null;
+  },
+
+  async getLessonById(lessonId: string, includeBinary = false): Promise<Lesson | null> {
     if (USE_POSTGRES) {
       await ensurePgSchema();
-      const { rows } = await getPgPool().query("SELECT * FROM lessons WHERE id = $1 LIMIT 1", [
-        lessonId,
-      ]);
+      const sql = includeBinary
+        ? "SELECT * FROM lessons WHERE id = $1 LIMIT 1"
+        : `SELECT id, title, chapter, description, type, youtube_url, youtube_id, pptx_file_name, slides,
+           duration_seconds, attendance_points, penalty_points, default_timeout_seconds, target_class,
+           available_from, available_until, published, created_by, created_at, updated_at
+           FROM lessons WHERE id = $1 LIMIT 1`;
+      const { rows } = await getPgPool().query(sql, [lessonId]);
       return rows[0] ? mapPgLesson(rows[0]) : null;
     }
     const data = ensureLocalDb();
@@ -1527,7 +1535,7 @@ export const db = {
       await pool.query(
         `UPDATE lessons
          SET title=$1, chapter=$2, description=$3, youtube_url=$4, youtube_id=$5,
-             pptx_file_name=$6, pptx_file_data=$7, slides=$8, duration_seconds=$9,
+             pptx_file_name=$6, pptx_file_data=COALESCE($7, pptx_file_data), slides=$8, duration_seconds=$9,
              attendance_points=$10, penalty_points=$11, default_timeout_seconds=$12,
              target_class=$13, available_from=$14, available_until=$15, published=$16, updated_at=$17
          WHERE id=$18`,
@@ -1671,7 +1679,7 @@ export const db = {
     attempt: Attempt;
     progress: LessonProgress;
   }> {
-    const lesson = await this.getLessonById(attempt.lessonId);
+    const lesson = await this.getLessonMetaById(attempt.lessonId);
     const questions = await this.listQuestionsByLesson(attempt.lessonId);
     const maxScore = questions.reduce((sum, q) => sum + q.points, 0) || lesson?.attendancePoints || 10;
 
@@ -1793,7 +1801,7 @@ export const db = {
     }
   ): Promise<LessonProgress> {
     const questions = await this.listQuestionsByLesson(lessonId);
-    const lesson = await this.getLessonById(lessonId);
+    const lesson = await this.getLessonMetaById(lessonId);
     const maxScore = questions.reduce((sum, q) => sum + q.points, 0) || lesson?.attendancePoints || 10;
     const now = new Date().toISOString();
 

@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { encryptField, decryptField } from "@/lib/security";
-import { getPgPool, db, generateId, getLessonScheduleStatus, isAllowedForClass } from "@/lib/db";
+import { DATABASE_CONNECTION_URL, getPgPool, db, generateId, getLessonScheduleStatus, isAllowedForClass } from "@/lib/db";
 import { parsePptxBuffer } from "@/lib/pptx-parser";
 import { extractYouTubeId, getSessionFromCookies } from "@/lib/security";
 import type { Lesson, Question, SlideData } from "@/lib/types";
@@ -249,7 +249,7 @@ async function createLesson(request: Request, checkOnly: boolean) {
             file.size !== Math.min(partSize, size - index * partSize)) {
           return NextResponse.json({error: "Phần tệp không hợp lệ."}, {status: 400});
         }
-        if (!process.env.DATABASE_URL) {
+        if (!DATABASE_CONNECTION_URL) {
           return NextResponse.json({error: "Cần PostgreSQL để tải tệp lớn theo từng phần."}, {status: 503});
         }
         const pool = getPgPool();
@@ -295,7 +295,7 @@ async function createLesson(request: Request, checkOnly: boolean) {
           const old=await db.getLessonById(id)
           const norm=(t:string)=>t.normalize("NFC").toLowerCase().replace(/[^\p{L}\p{N}]/gu,"")
           const matches=old?.slides.filter((s,i)=>slides[i]&&[s.title,...s.bullets].some(t=>norm(t).length>=6&&norm([slides[i].title,...slides[i].bullets].join(" ")).includes(norm(t)))).length||0
-          if(!process.env.DATABASE_URL||!old||old.createdBy!==lecturer.id||old.type!=="pptx"||old.slides.length!==slides.length||matches<slides.length*0.5||slides.filter(s=>s.layout).length<slides.length*0.8)
+          if(!DATABASE_CONNECTION_URL||!old||old.createdBy!==lecturer.id||old.type!=="pptx"||old.slides.length!==slides.length||matches<slides.length*0.5||slides.filter(s=>s.layout).length<slides.length*0.8)
             return NextResponse.json({error:"Bố cục hoặc nội dung không khớp với bài hiện tại. Chưa lưu."},{status:409})
           if(checkOnly)return NextResponse.json({matches})
           const pool=getPgPool()
@@ -424,7 +424,7 @@ async function createLesson(request: Request, checkOnly: boolean) {
     await db.createLesson(lesson, questions, checkOnly);
     if (checkOnly) return NextResponse.json({
       checked: true, slides: slides.length, questions: questions.length,
-      postgres: Boolean(process.env.DATABASE_URL)
+      postgres: Boolean(DATABASE_CONNECTION_URL)
     });
 
     return NextResponse.json(

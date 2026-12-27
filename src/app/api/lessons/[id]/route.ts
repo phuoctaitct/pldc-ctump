@@ -1,7 +1,7 @@
 import crypto from "crypto";
 import { NextResponse } from "next/server";
 import { hashCheckpointSecond } from "@/lib/checkpoint-hash";
-import { getPgPool, db, generateId, getLessonScheduleStatus, isAllowedForClass } from "@/lib/db";
+import { DATABASE_CONNECTION_URL, getPgPool, db, generateId, getLessonScheduleStatus, isAllowedForClass } from "@/lib/db";
 import { parsePptxBuffer } from "@/lib/pptx-parser";
 import { decryptField, extractYouTubeId, getSessionFromCookies } from "@/lib/security";
 import type { Question } from "@/lib/types";
@@ -87,7 +87,7 @@ export async function GET(
           if(slides.length===lesson.slides.length&&slides.some(x=>x.layout))lesson={...lesson,slides}
         }catch{console.warn('PPTX fallback')}
       }
-      if(process.env.DATABASE_URL&&!lesson.slides.some(s=>s.layout?.revision===2)){
+      if(DATABASE_CONNECTION_URL&&!lesson.slides.some(s=>s.layout?.revision===2)){
         try{
           const {rows}=await getPgPool().query("SELECT payload FROM pldc_layouts WHERE lesson_id=$1",[id])
           if(rows[0]){

@@ -20,7 +20,7 @@ export async function POST(
     const { id: lessonId } = await context.params;
     const [student, lesson] = await Promise.all([
       db.findUserById(session.userId),
-      db.getLessonById(lessonId),
+      db.getLessonMetaById(lessonId),
     ]);
     if (!student || student.role !== "student" || student.mustChangePassword || !lesson?.published) {
       return NextResponse.json({ error: "Bài giảng không tồn tại." }, { status: 404 });

@@ -20,7 +20,7 @@ export async function POST(
     const { id: lessonId } = await context.params;
     const [student, lesson] = await Promise.all([
       db.findUserById(session.userId),
-      db.getLessonById(lessonId),
+      db.getLessonMetaById(lessonId),
     ]);
 
     if (!student || student.mustChangePassword) {

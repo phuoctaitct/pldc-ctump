@@ -1,5 +1,5 @@
 import { randomInt, randomUUID } from "node:crypto";
-import { db, getPgPool } from "@/lib/db";
+import { DATABASE_CONNECTION_URL, db, getPgPool } from "@/lib/db";
 import { getSessionFromCookies, encryptJson, decryptJson } from "@/lib/security";
 import { lessons } from "./cards";
 
@@ -606,8 +606,8 @@ export async function POST(req: Request) {
 
     const body = (await req.json()) as Record<string, unknown>;
 
-    // Local fallback when DATABASE_URL is absent (dev/staging only)
-    if (!process.env.DATABASE_URL) {
+    // Local fallback when Postgres URL is absent (dev/staging only)
+    if (!DATABASE_CONNECTION_URL) {
       return handleLocalFallback(u, body);
     }
 

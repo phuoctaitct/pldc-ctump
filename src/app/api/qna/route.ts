@@ -65,7 +65,7 @@ export async function POST(request: Request) {
 
     let lessonTitle: string | null = null;
     if (lessonId) {
-      const lesson = await db.getLessonById(lessonId);
+      const lesson = await db.getLessonMetaById(lessonId);
       lessonTitle = lesson?.title || null;
     }
 
