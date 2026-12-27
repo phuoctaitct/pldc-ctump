@@ -50,6 +50,13 @@ export async function POST(req:Request){
  await p.query(schema);await p.query('COMMIT')
  }catch(e){await p.query('ROLLBACK');throw e}finally{p.release()}})().catch(e=>{ready=undefined;throw e})
  await ready
+ if(action==='export'&&teacher){
+ const detail=(await pool.query(`SELECT r.term,r.cohort,r.slot,g.title,s.student_code AS code,s.student_name AS name,
+ s.correct_count AS correct,s.total_questions AS total,s.bonus_points_awarded AS points,s.submitted_at AS saved
+ FROM law_rounds r JOIN classroom_games g ON g.id=r.id JOIN game_submissions s ON s.game_id=r.id
+ WHERE r.owner_id=$1 AND r.cohort=$2 AND r.term=$3 ORDER BY s.student_code,r.slot`,[u.id,cohort,term])).rows
+ return reply({detail})
+ }
  if(action==='report'){
  const rooms=(await pool.query(`SELECT r.id,r.term,r.slot,r.cohort,r.topic,r.final,r.cents,g.title,r.expires,
  (r.closed OR r.expires<=now()) AS closed,CASE WHEN $1 AND NOT r.closed AND r.expires>now() THEN r.pin END AS pin,
@@ -90,7 +97,7 @@ export async function POST(req:Request){
  await p.query('COMMIT');return reply({ok:true})
  }finally{await p.query('ROLLBACK').catch(()=>{});p.release()}
  }
- if(!['join','answer'].includes(action)||!/^\d{8}$/.test(String(pin)))return fail('Mã phòng gồm 8 chữ số.')
+ if(typeof pin!=='string'||!['join','answer'].includes(action)||!/^\d{8}$/.test(String(pin)))return fail('Mã phòng gồm 8 chữ số.')
  const limit=await pool.query(`INSERT INTO law_pin_limits VALUES($1,now(),1) ON CONFLICT(learner) DO UPDATE SET
  tries=CASE WHEN law_pin_limits.since<now()-interval '1 minute' THEN 1 ELSE law_pin_limits.tries+1 END,
  since=CASE WHEN law_pin_limits.since<now()-interval '1 minute' THEN now() ELSE law_pin_limits.since END RETURNING tries`,[u.id])
