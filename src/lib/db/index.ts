@@ -2925,7 +2925,22 @@ export const db = {
     const configs = await this.listClassGroupConfigs();
     const lower = clean.toLowerCase();
 
-    // 1. Direct match by cohort name (e.g. "245311A")
+    // 1. Prioritize merged large cohort match FIRST (either by cohort name like "245311A"
+    //    OR if this sub-class like "KTYS K50" / "PHCN K52" / "TL K52" belongs to a merged cohort!)
+    const mergedParent = configs.find(
+      (c) =>
+        (c.memberClasses || []).length > 1 &&
+        (c.className.toLowerCase() === lower ||
+          (c.memberClasses || []).some((m) => m.toLowerCase() === lower))
+    );
+    if (mergedParent) {
+      return {
+        ...mergedParent,
+        memberClasses: mergedParent.memberClasses!,
+      };
+    }
+
+    // 2. Direct standalone class match
     const direct = configs.find((c) => c.className.toLowerCase() === lower);
     if (direct) {
       const members =
@@ -2933,20 +2948,6 @@ export const db = {
           ? direct.memberClasses
           : [direct.className];
       return { ...direct, memberClasses: members };
-    }
-
-    // 2. Match if this sub-class belongs to a merged large cohort (e.g. "KTYS K50" -> "245311A")
-    const parent = configs.find((c) =>
-      (c.memberClasses || []).some((m) => m.toLowerCase() === lower)
-    );
-    if (parent) {
-      return {
-        ...parent,
-        memberClasses:
-          parent.memberClasses && parent.memberClasses.length > 0
-            ? parent.memberClasses
-            : [parent.className],
-      };
     }
 
     // 3. Standalone future class (strictly isolated)
