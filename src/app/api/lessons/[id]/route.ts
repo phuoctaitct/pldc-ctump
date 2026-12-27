@@ -1,9 +1,9 @@
 import crypto from "crypto";
 import { NextResponse } from "next/server";
 import { hashCheckpointSecond } from "@/lib/checkpoint-hash";
-import { db, generateId, getLessonScheduleStatus, isAllowedForClass } from "@/lib/db";
+import { getPgPool, db, generateId, getLessonScheduleStatus, isAllowedForClass } from "@/lib/db";
 import { parsePptxBuffer } from "@/lib/pptx-parser";
-import { extractYouTubeId, getSessionFromCookies } from "@/lib/security";
+import { decryptField, extractYouTubeId, getSessionFromCookies } from "@/lib/security";
 import type { Question } from "@/lib/types";
 
 let mediaCache:{id:string;stamp:string;assets:string[]}|undefined
@@ -86,6 +86,15 @@ export async function GET(
           }
           if(slides.length===lesson.slides.length&&slides.some(x=>x.layout))lesson={...lesson,slides}
         }catch{console.warn('PPTX fallback')}
+      }
+      if(process.env.DATABASE_URL&&!lesson.slides.some(s=>s.layout?.revision===2)){
+        try{
+          const {rows}=await getPgPool().query("SELECT payload FROM pldc_layouts WHERE lesson_id=$1",[id])
+          if(rows[0]){
+            const layouts=JSON.parse(decryptField(rows[0].payload))
+            if(layouts.length===lesson.slides.length)lesson={...lesson,slides:lesson.slides.map((s,i)=>layouts[i]?{...s,images:undefined,layout:layouts[i]}:s)}
+          }
+        }catch(e){if((e as {code?:string}).code!=="42P01")console.warn("Layout fallback")}
       }
       const assets:string[]=[]
       const lookup=new Map<string,number>()

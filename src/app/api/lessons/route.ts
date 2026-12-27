@@ -221,6 +221,7 @@ async function createLesson(request: Request, checkOnly: boolean) {
       rawQuestions = JSON.parse(questionsJson) as IncomingQuestionInput[];
 
       let file = formData.get("pptxFile") as File | null;
+      if(formData.has("restoreLayout")&&(!file?.size||type!=="pptx"))return NextResponse.json({error:"Thiếu PPTX"},{status:400})
       const upload = String(formData.get("uploadId") || "");
       if (upload && type === "pptx") {
         const size = Number(formData.get("fileSize"));
@@ -273,6 +274,21 @@ async function createLesson(request: Request, checkOnly: boolean) {
         const buf = Buffer.from(arrayBuf);
         pptxFileName = file.name;
         slides = await parsePptxBuffer(buf, title || file.name);
+        if(formData.has("restoreLayout")){
+          const id=String(formData.get("restoreLayout"))
+          const old=await db.getLessonById(id)
+          const norm=(t:string)=>t.normalize("NFC").toLowerCase().replace(/[^\p{L}\p{N}]/gu,"")
+          const matches=old?.slides.filter((s,i)=>slides[i]&&[s.title,...s.bullets].some(t=>norm(t).length>=6&&norm([slides[i].title,...slides[i].bullets].join(" ")).includes(norm(t)))).length||0
+          if(!process.env.DATABASE_URL||!old||old.createdBy!==lecturer.id||old.type!=="pptx"||old.slides.length!==slides.length||matches<slides.length*0.5||slides.filter(s=>s.layout).length<slides.length*0.8)
+            return NextResponse.json({error:"Bố cục hoặc nội dung không khớp với bài hiện tại. Chưa lưu."},{status:409})
+          if(checkOnly)return NextResponse.json({matches})
+          const pool=getPgPool()
+          await pool.query("CREATE TABLE IF NOT EXISTS pldc_layouts (lesson_id text PRIMARY KEY REFERENCES lessons(id) ON DELETE CASCADE, payload text NOT NULL)")
+          const result=await pool.query(`WITH saved AS (INSERT INTO pldc_layouts(lesson_id,payload) SELECT id,$2 FROM lessons WHERE id=$1 AND created_by=$3 ON CONFLICT DO NOTHING RETURNING lesson_id)
+            UPDATE lessons SET updated_at=now() FROM saved WHERE id=saved.lesson_id`,[id,encryptField(JSON.stringify(slides.map(s=>s.layout||null))),lecturer.id])
+          if(!result.rowCount)return NextResponse.json({error:"Đã có bố cục riêng. Không ghi đè."},{status:409})
+          return NextResponse.json({restored:true})
+        }
         if (buf.length <= 8 * 1024 * 1024) {
           pptxFileData = buf.toString("base64");
         }

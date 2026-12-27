@@ -1022,12 +1022,33 @@ export function TeacherSlides({id,close}:{id:string;close:()=>void}){
  if(ref.current)observer.observe(ref.current)
  return ()=>{ctrl.abort();observer.disconnect()}
  },[id])
+ const [message,status]=useState('')
+ async function restore(file:File){
+   if(file.size>15*1024*1024||!file.size)return status('Giới hạn 15 MB')
+   const upload=crypto.randomUUID(),step=3*1024*1024
+   try{
+     for(let n=0;n*step<file.size;n++){
+       status('Đang đối chiếu '+(n+1)+'/'+Math.ceil(file.size/step))
+       const data=new FormData()
+       data.set('restoreLayout',id)
+       data.set('uploadId',upload)
+       data.set('part',String(n))
+       data.set('fileSize',String(file.size))
+       data.set('pptxFile',file.slice(n*step,(n+1)*step),file.name)
+       const r=await fetch('/api/lessons',{method:'POST',body:data})
+       const out=await r.json()
+       if(!r.ok)throw Error(out.error||'Chưa lưu')
+       if(out.restored){status('Đã lưu. Đóng rồi mở lại để xem.');return}
+     }
+   }catch(e){status(e instanceof Error?e.message:'Chưa lưu')}
+ }
  const s=deck?.slides[i],a=s?.layout,w=a?.widthPt||960,h=a?.heightPt||540,bg=a?.background||'white'
  return <div className="fixed inset-0 z-[5000] bg-slate-950 overflow-auto p-3" role="dialog" aria-modal="true" aria-label="Xem trước slide">
  <div className="flex flex-wrap items-center justify-center gap-4 text-white pb-3 text-sm">
  <button className="rounded-lg bg-blue-800 px-3 py-2 disabled:opacity-50" disabled={!i} onClick={()=>jump(i-1)}>Trang trước</button>
  {deck&&<label>Slide <input className="w-16 text-slate-900 rounded p-1" aria-label="Số slide" type="number" value={i+1} min={1} max={deck.slides.length} onChange={e=>jump(Math.max(0,Math.min(deck.slides.length-1,Math.floor(Number(e.target.value)||1)-1)))}/> / {deck.slides.length}</label>}
  <button className="rounded-lg bg-blue-800 px-3 py-2 disabled:opacity-50" disabled={!deck||i+1>=deck.slides.length} onClick={()=>jump(i+1)}>Trang sau</button>
+ {deck&&!deck.slides.some(s=>s.layout?.revision===2)&&<label>{message||'Khôi phục bố cục từ PPTX'} <input type="file" accept=".pptx" className="w-32" disabled={message.startsWith('Đang')||message.startsWith('Đã lưu')} onChange={e=>{const f=e.target.files?.[0];if(f)void restore(f);e.target.value=''}}/></label>}
  <button onClick={close} className="rounded-lg border px-3 py-2">Đóng xem trước</button></div>
  <div ref={ref} className="mx-auto overflow-hidden" style={{maxWidth:'calc((100dvh - 90px) * '+w/h+')',aspectRatio:w+'/'+h}}>
  {deck&&s?<div style={{width:w,height:h,transform:'scale('+width/w+')',transformOrigin:'top left',position:'relative',overflow:'hidden',fontFamily:'Calibri, Arial, sans-serif',background:a?.backgroundImage?'url('+a.backgroundImage+') center/cover':bg}}>
