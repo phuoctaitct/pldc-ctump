@@ -52,9 +52,9 @@ export function getPgPool(): Pool {
   if (!pgPool) {
     pgPool = new Pool({
       connectionString: DATABASE_CONNECTION_URL,
-      max: 5,
-      idleTimeoutMillis: 15000,
-      connectionTimeoutMillis: 10000,
+      max: 3,
+      idleTimeoutMillis: 5000,
+      connectionTimeoutMillis: 15000,
       ssl:
         DATABASE_CONNECTION_URL.includes("localhost") ||
         DATABASE_CONNECTION_URL.includes("127.0.0.1")
@@ -302,6 +302,12 @@ async function migrateDatabase(pool:Pool,schemaPath:string) {
   );
   await pool.query(
     "ALTER TABLE lessons ADD COLUMN IF NOT EXISTS available_until TIMESTAMPTZ"
+  );
+  await pool.query(
+    "ALTER TABLE lessons ADD COLUMN IF NOT EXISTS slide_count INTEGER NOT NULL DEFAULT 0"
+  );
+  await pool.query(
+    "ALTER TABLE lessons ADD COLUMN IF NOT EXISTS has_source BOOLEAN NOT NULL DEFAULT FALSE"
   );
   await pool.query(
     "ALTER TABLE exams ADD COLUMN IF NOT EXISTS target_class TEXT NOT NULL DEFAULT 'all'"
@@ -1497,10 +1503,11 @@ export const db = {
   async lessonHeaders(includeUnpublished:boolean,onlyId?:string):Promise<Array<Lesson & {countHint?:number,hasSource?:boolean}>>{
     if(!USE_POSTGRES)return ensureLocalDb().lessons.filter(l=>(includeUnpublished||l.published)&&(!onlyId||l.id===onlyId))
     await ensurePgSchema()
+    // CRITICAL PERFORMANCE: Never read TOASTed `slides` or `pptx_file_data` columns here (even slides->>'count' decompresses 255MB of TOAST!).
     const {rows}=await getPgPool().query(`SELECT id,title,chapter,description,type,youtube_url,youtube_id,pptx_file_name,duration_seconds,attendance_points,penalty_points,default_timeout_seconds,target_class,available_from,available_until,published,created_by,created_at,updated_at,
-      pptx_file_data IS NOT NULL AS has_source,slides->>'count' AS count_hint
+      has_source, slide_count AS count_hint
       FROM lessons WHERE ($1::boolean OR published) AND ($2::text IS NULL OR id=$2) ORDER BY created_at DESC`,[includeUnpublished,onlyId||null])
-    return rows.map(r=>({...mapPgLesson(r),countHint:Number(r.count_hint)||0,hasSource:r.has_source}))
+    return rows.map(r=>({...mapPgLesson(r),countHint:Number(r.count_hint)||0,hasSource:Boolean(r.has_source)}))
   },
 
   async listLessons(includeUnpublished = false): Promise<Lesson[]> {
@@ -1536,8 +1543,8 @@ export const db = {
       try {
         await pool.query("BEGIN");
       await pool.query(
-        `INSERT INTO lessons (id, title, chapter, description, type, youtube_url, youtube_id, pptx_file_name, pptx_file_data, slides, duration_seconds, attendance_points, penalty_points, default_timeout_seconds, target_class, available_from, available_until, published, created_by, created_at, updated_at)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)`,
+        `INSERT INTO lessons (id, title, chapter, description, type, youtube_url, youtube_id, pptx_file_name, pptx_file_data, slides, slide_count, has_source, duration_seconds, attendance_points, penalty_points, default_timeout_seconds, target_class, available_from, available_until, published, created_by, created_at, updated_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23)`,
         [
           lesson.id,
           lesson.title,
@@ -1549,6 +1556,8 @@ export const db = {
           lesson.pptxFileName || null,
           lesson.pptxFileData ? encryptField(lesson.pptxFileData) : null,
           JSON.stringify({ ...encryptJson(packSlidesForStorage(lesson.slides || [])), count: lesson.slides?.length || 0 }),
+          lesson.slides?.length || 0,
+          Boolean(lesson.pptxFileData),
           lesson.durationSeconds,
           lesson.attendancePoints,
           lesson.penaltyPoints,
@@ -1605,10 +1614,11 @@ export const db = {
       await pool.query(
         `UPDATE lessons
          SET title=$1, chapter=$2, description=$3, youtube_url=$4, youtube_id=$5,
-             pptx_file_name=$6, pptx_file_data=COALESCE($7, pptx_file_data), slides=$8, duration_seconds=$9,
-             attendance_points=$10, penalty_points=$11, default_timeout_seconds=$12,
-             target_class=$13, available_from=$14, available_until=$15, published=$16, updated_at=$17
-         WHERE id=$18`,
+             pptx_file_name=$6, pptx_file_data=COALESCE($7, pptx_file_data), slides=$8,
+             slide_count=$9, has_source=(has_source OR $7 IS NOT NULL), duration_seconds=$10,
+             attendance_points=$11, penalty_points=$12, default_timeout_seconds=$13,
+             target_class=$14, available_from=$15, available_until=$16, published=$17, updated_at=$18
+         WHERE id=$19`,
         [
           lesson.title,
           lesson.chapter,
@@ -1618,6 +1628,7 @@ export const db = {
           lesson.pptxFileName || null,
           lesson.pptxFileData ? encryptField(lesson.pptxFileData) : null,
           JSON.stringify({ ...encryptJson(packSlidesForStorage(lesson.slides || [])), count: lesson.slides?.length || 0 }),
+          lesson.slides?.length || 0,
           lesson.durationSeconds,
           lesson.attendancePoints,
           lesson.penaltyPoints,
