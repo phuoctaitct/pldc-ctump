@@ -17,6 +17,7 @@ export async function POST(
     }
 
     const { id } = await context.params;
+    if(id.startsWith("law-"))return NextResponse.json({error:"Vui lòng dùng phòng QR theo buổi."},{status:403});
     const game = await db.getGameById(id);
     if (!game || game.status !== "active") {
       return NextResponse.json({ error: "Phòng trò chơi không tồn tại hoặc đã kết thúc." }, { status: 404 });

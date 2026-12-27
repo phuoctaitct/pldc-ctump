@@ -78,7 +78,13 @@ export function StudentPortal({
   onLogout,
 }: StudentPortalProps) {
   const [activeView, setActiveView] = useState<StudentView>("lessons_all");
-  useEffect(()=>{if(location.hash==='#phong-hoc')setActiveView('classroom_games')},[]);
+  useEffect(()=>{
+ const openRoom=()=>{if(location.hash==='#phong-hoc'){
+ setSelectedLessonId(null);setLessonDetail(null);setActiveView('classroom_games')
+ }}
+ openRoom();window.addEventListener("hashchange",openRoom)
+ return ()=>window.removeEventListener("hashchange",openRoom)
+ },[]);
   const [lessons, setLessons] = useState<EnrichedLesson[]>([]);
   const [chapters, setChapters] = useState<string[]>([]);
   const [summary, setSummary] = useState({
@@ -830,7 +836,7 @@ export function StudentPortal({
 
             {/* VIEW: OFFLINE CLASSROOM GAMES */}
             {activeView === "classroom_games" && (<><LawRoom refresh={()=>void fetchLessons()} />
-              <ClassroomGameStudent onBonusEarned={() => void fetchLessons()} /></>
+              <details className="rounded-xl bg-white p-4"><summary className="cursor-pointer font-bold text-blue-900">Tự luyện và phòng cũ có mã bắt đầu bằng CT</summary><ClassroomGameStudent onBonusEarned={() => void fetchLessons()} /></details></>
             )}
 
             {/* VIEW: LOCKDOWN 400-STUDENT ONLINE EXAM */}

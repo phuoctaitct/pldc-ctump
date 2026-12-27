@@ -127,8 +127,22 @@ export async function POST(req:Request){
  }finally{await p.query('ROLLBACK').catch(()=>{});p.release()}
  }
  if(typeof pin!=='string'||!['join','answer','pulse'].includes(action)||!/^\d{8}$/.test(String(pin)))return fail('Mã phòng gồm 8 chữ số.')
- if(action==='pulse'&&!(await pool.query("SELECT 1 FROM law_seats WHERE room=$1 AND learner=$2",[id,u.id])).rowCount)return fail('Vui lòng nhập mã phòng.',403)
- if(action!=='pulse'){
+ if(action==='pulse'){
+ const room=(await pool.query(`SELECT r.id,r.step,r.topic,r.deadline,r.cards,a.choice,coalesce(s.bonus_points_awarded,0)::float AS points
+ FROM law_rounds r JOIN law_seats t ON t.room=r.id AND t.learner=$1
+ LEFT JOIN law_answers a ON a.room=r.id AND a.learner=$1 AND a.ordinal=r.step
+ LEFT JOIN game_submissions s ON s.game_id=r.id AND s.student_id=$1
+ WHERE r.id=$2 AND r.pin=$3 AND r.cohort=$4 AND r.synced AND NOT r.closed AND NOT r.final AND r.expires>now()`,[u.id,id,pin,u.className])).rows[0]
+ if(!room)return fail('Phòng đã kết thúc.',410)
+ const cards=decryptJson<Card[]>(room.cards,[])
+ if(!cards.length)throw Error('deck')
+ const k=room.step,a=cards[k],left=Math.max(0,Math.ceil((Number(room.deadline)-Date.now())/1000))
+ const selected=room.choice??undefined
+ return reply({synced:true,id:room.id,title:lessons[room.topic][0],topic:room.topic,index:k,total:cards.length,points:room.points,left,selected,
+ question:a?{prompt:a.prompt,options:a.options}:null,
+ feedback:a&&!left?{correct:selected===a.key,why:a.why,answer:a.options[a.key]}:null})
+ }
+ {
  const limit=await pool.query(`INSERT INTO law_pin_limits VALUES($1,now(),1) ON CONFLICT(learner) DO UPDATE SET
  tries=CASE WHEN law_pin_limits.since<now()-interval '1 minute' THEN 1 ELSE law_pin_limits.tries+1 END,
  since=CASE WHEN law_pin_limits.since<now()-interval '1 minute' THEN now() ELSE law_pin_limits.since END RETURNING tries`,[u.id])
@@ -139,7 +153,7 @@ export async function POST(req:Request){
  await p.query('BEGIN')
  await p.query('SELECT pg_advisory_xact_lock(hashtext($1))',[u.id+pin])
  const room=(await p.query('SELECT * FROM law_rounds WHERE pin=$1 AND cohort=$2 AND NOT closed AND NOT final AND expires>now() FOR SHARE',[pin,u.className])).rows[0]
- if(action==='pulse'&&(!room||room.id!==id||!room.synced))return fail('Phòng đã kết thúc.',410)
+
  if(!room)return fail('Mã không đúng, phòng đã đóng hoặc khác lớp.',403)
  const cards=decryptJson<Card[]>(room.cards,[])
  if(!cards.length)throw Error('deck')

@@ -31,7 +31,7 @@ export async function GET(request: Request) {
         db.listGames(),
         db.listAllGameSubmissions(),
       ]);
-      const enriched = games.map((g) => {
+      const enriched = games.filter(g=>!g.id.startsWith("law-")).map((g) => {
         const subs = allSubs
           .filter((s) => s.gameId === g.id)
           .sort((a, b) => b.score - a.score || a.submittedAt.localeCompare(b.submittedAt));
@@ -50,7 +50,7 @@ export async function GET(request: Request) {
       db.listGameSubmissionsByStudent(user.id),
     ]);
 
-    const visibleGames = games
+    const visibleGames = games.filter(g=>!g.id.startsWith("law-"))
       .filter(
         (g) =>
           isAllowedForClass(g.targetClass, user.className) &&

@@ -12,6 +12,7 @@ export async function PATCH(
       return NextResponse.json({ error: "Chỉ giảng viên được phép điều khiển trò chơi." }, { status: 403 });
     }
     const { id } = await context.params;
+    if(id.startsWith("law-"))return NextResponse.json({error:"Vui lòng dùng phòng QR theo buổi."},{status:403});
   if(id.startsWith("law-"))return NextResponse.json({error:"Điểm phòng học được bảo lưu."},{status:403});
     const game = await db.getGameById(id);
     if (!game) {
@@ -136,6 +137,7 @@ export async function DELETE(
     return NextResponse.json({ error: "Không có quyền xóa." }, { status: 403 });
   }
   const { id } = await context.params;
+    if(id.startsWith("law-"))return NextResponse.json({error:"Vui lòng dùng phòng QR theo buổi."},{status:403});
   if(id.startsWith("law-"))return NextResponse.json({error:"Điểm phòng học được bảo lưu."},{status:403});
   await db.deleteGame(id);
   return NextResponse.json({ ok: true });

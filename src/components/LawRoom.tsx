@@ -69,7 +69,7 @@ export default function LawRoom({classes,refresh}:{classes?:string[],refresh:()=
  try{
  const fresh=await call('pulse',{pin,id:play.id})
  if(!stopped&&!lock.current)setPlay(prev=>prev?.id===fresh.id&&prev&&prev.index<=fresh.index&&!(prev.index===fresh.index&&prev.selected!==undefined&&fresh.selected===undefined)?fresh:prev)
- }catch(e){if(!stopped&&e instanceof Error&&e.message==='Phòng đã kết thúc.'){setPlay(null);setReady(false);setError(e.message);void load().catch(()=>{})}}
+ }catch(e){if(!stopped&&e instanceof Error&&e.message==='Phòng đã kết thúc.'){setPlay(null);setReady(false);setError(e.message);refresh();void load().catch(()=>{})}}
  finally{waiting=false}
  },4000)
  return()=>{stopped=true;clearInterval(timer)}
@@ -97,7 +97,7 @@ export default function LawRoom({classes,refresh}:{classes?:string[],refresh:()=
  if(action==='join'||action==='answer'){
  const data:Play=await call(action,{pin,index:play?.index,choice})
  select(null);discard([]);setPlay(data);setFeedback(action==='answer')
- if(action==='answer'){refresh();await load()}
+ if(action==='answer'&&!data.synced){refresh();await load()}
  }else{
  if(action!=='report')await call(action,{synced,cohort,term,slot,topic,cents,id:live?.id})
  await load();if(action!=='report')refresh()
@@ -133,10 +133,10 @@ export default function LawRoom({classes,refresh}:{classes?:string[],refresh:()=
  {!!list.length&&<button className="text-red-800 font-bold" disabled={busy} onClick={()=>{if(confirm('Chốt điểm trò chơi cho '+cohort+' kỳ '+term+'? Sẽ không thể mở thêm buổi cho lớp trong kỳ này.'))void run('finish')}}>Chốt điểm cuối môn</button>}</div></>}
  {topic===10&&!live&&<Film onDone={()=>{}}/>}
  {list.map(x=><p key={x.id}>Buổi {x.slot} · {x.title} · {x.participants} lượt tham gia · {x.closed?'Đã đóng':'Đang mở'}</p>)}
- {!!totals.length&&<button className={btn} onClick={backup}>Xuất điểm từng buổi (.csv)</button>}
- {!!totals.length&&<div className="overflow-auto max-h-80"><table className="w-full text-left"><thead><tr><th>MSSV</th><th>Sinh viên</th><th>Số buổi</th><th>Điểm cộng</th></tr></thead><tbody>{totals.map(x=><tr key={x.uid} className="border-t"><td>{x.code}</td><td>{x.name}</td><td>{x.sessions}</td><td>{fmt(x.points)}</td></tr>)}</tbody></table></div>}
+ {!live&&!!totals.length&&<button className={btn} onClick={backup}>Xuất điểm từng buổi (.csv)</button>}
+ {!live&&!!totals.length&&<div className="overflow-auto max-h-80"><table className="w-full text-left"><thead><tr><th>MSSV</th><th>Sinh viên</th><th>Số buổi</th><th>Điểm cộng</th></tr></thead><tbody>{totals.map(x=><tr key={x.uid} className="border-t"><td>{x.code}</td><td>{x.name}</td><td>{x.sessions}</td><td>{fmt(x.points)}</td></tr>)}</tbody></table></div>}
  </>:<>
- {!play?<form className="flex flex-wrap items-end gap-3" onSubmit={e=>{e.preventDefault();void run('join')}}><label className="flex-1">Mã phòng trên màn hình giảng viên<input className={field+' tracking-widest text-xl'} inputMode="numeric" autoComplete="off" placeholder="8 chữ số" value={pin} maxLength={8} onChange={e=>setPin(e.target.value.replace(/\D/g,''))}/></label><button className={btn} disabled={busy||pin.length!==8}>Vào phòng</button></form>
+ {!play?<form className="flex flex-wrap items-end gap-3" onSubmit={e=>{e.preventDefault();void run('join')}}><label className="flex-1">Mã phòng QR · nhập 8 chữ số trên màn hình giảng viên<input className={field+' tracking-widest text-xl'} inputMode="numeric" autoComplete="off" placeholder="8 chữ số" value={pin} maxLength={8} onChange={e=>setPin(e.target.value.replace(/\D/g,''))}/></label><button className={btn} disabled={busy||pin.length!==8}>Vào phòng</button></form>
  :play.synced?<article className="rounded-2xl bg-blue-50 p-4 space-y-4">
  <h3 className="font-bold text-lg">{play.title} · +{fmt(play.points)} điểm</h3>
  {play.topic===10&&<Film onDone={()=>setReady(true)}/>}
