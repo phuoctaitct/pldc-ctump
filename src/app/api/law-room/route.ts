@@ -294,6 +294,7 @@ async function handleLocalFallback(
       rooms: list,
       totals: Array.from(totalsMap.values()).sort((a, b) => b.points - a.points),
       topics: teacher ? lessons.map(([name, unit]) => `${name} · ${unit}`) : [],
+      topicCounts: teacher ? lessons.map((l) => Math.max(1, l.length - 2)) : [],
       activeCohortRooms,
     });
   }
@@ -722,6 +723,7 @@ export async function POST(req: Request) {
         rooms,
         totals,
         topics: teacher ? lessons.map(([name, unit]) => `${name} · ${unit}`) : [],
+        topicCounts: teacher ? lessons.map((l) => Math.max(1, l.length - 2)) : [],
         activeCohortRooms,
       });
     }

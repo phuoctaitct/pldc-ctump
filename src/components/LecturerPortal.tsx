@@ -48,6 +48,7 @@ import { ClassroomGameLecturer } from "./ClassroomGameLecturer";
 import { ExamLecturerManager } from "./ExamLecturerManager";
 import { ClassroomChatPanel } from "./ClassroomChatPanel";
 import { UnstudiedReminderPanel } from "./UnstudiedReminderPanel";
+import { StudentGroupPanel } from "./StudentGroupPanel";
 import type {
   Classroom,
   Lesson,
@@ -65,6 +66,7 @@ type LecturerView =
   | "exams_manage"
   | "attendance_table"
   | "unstudied_reminders"
+  | "student_groups"
   | "students_manage"
   | "students_import"
   | "google_sheet"
@@ -1011,6 +1013,13 @@ export function LecturerPortal({
           description: "Thống kê số lượng SV chưa học từng video, copy & gửi email BCC",
           icon: <Mail className="h-4 w-4" />,
           onSelect: () => setActiveView("unstudied_reminders"),
+        },
+        {
+          id: "student_groups",
+          label: "Quản lý Nhóm học tập & Nhóm trưởng",
+          description: "Cấu hình số nhóm từng lớp (mặc định 6 nhóm), xem đề xuất & duyệt Nhóm trưởng",
+          icon: <Users className="h-4 w-4" />,
+          onSelect: () => setActiveView("student_groups"),
         },
         {
           id: "students_manage",
@@ -2186,7 +2195,27 @@ export function LecturerPortal({
                           <p className="text-xs text-slate-400">{r.email}</p>
                         </td>
                         <td className="px-4 py-3 text-xs font-semibold text-slate-600">
-                          {r.className}
+                          {(() => {
+                            const stMatch = students.find(
+                              (s) => s.email.toLowerCase() === r.email.toLowerCase()
+                            );
+                            return (
+                              <div className="flex flex-wrap items-center gap-1">
+                                <span>{r.className}</span>
+                                {stMatch?.groupNumber && (
+                                  <span
+                                    className={`rounded-full px-2 py-0.5 text-[10px] font-extrabold ${
+                                      stMatch.isGroupLeader
+                                        ? "bg-amber-100 text-amber-900"
+                                        : "bg-emerald-50 text-emerald-700"
+                                    }`}
+                                  >
+                                    {stMatch.isGroupLeader ? "👑 NT " : ""}Nhóm {stMatch.groupNumber}
+                                  </span>
+                                )}
+                              </div>
+                            );
+                          })()}
                         </td>
                         <td className="px-4 py-3 text-center text-xs font-bold">
                           {r.completedLessons}/{r.totalLessons}
@@ -2229,6 +2258,11 @@ export function LecturerPortal({
               </div>
             </div>
           </div>
+        )}
+
+        {/* VIEW: MANAGE STUDENT GROUPS & TEAM LEADERS */}
+        {activeView === "student_groups" && (
+          <StudentGroupPanel role="lecturer" currentUser={user} classes={classes} />
         )}
 
         {/* VIEW 5: MANAGE CLASSES & STUDENTS (PRESERVE DATA, EDIT NAME/PASSWORD/CLASS, DELETE, STRICT CLASS ISOLATION) */}
@@ -2533,9 +2567,22 @@ export function LecturerPortal({
                           </p>
                         </td>
                         <td className="px-4 py-3">
-                          <span className="rounded-full bg-blue-50 px-2.5 py-0.5 text-xs font-bold text-[#004389]">
-                            {st.className}
-                          </span>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="rounded-full bg-blue-50 px-2.5 py-0.5 text-xs font-bold text-[#004389]">
+                              {st.className}
+                            </span>
+                            {st.groupNumber && (
+                              <span
+                                className={`rounded-full px-2 py-0.5 text-[11px] font-extrabold ${
+                                  st.isGroupLeader
+                                    ? "bg-amber-100 text-amber-900"
+                                    : "bg-emerald-50 text-emerald-700"
+                                }`}
+                              >
+                                {st.isGroupLeader ? "👑 NT " : ""}Nhóm {st.groupNumber}
+                              </span>
+                            )}
+                          </div>
                         </td>
                         <td className="px-4 py-3 text-xs font-bold">
                           {st.mustChangePassword ? (

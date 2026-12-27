@@ -69,6 +69,7 @@ type ActiveCohortNotice = {
 type Report = {
   rooms: Room[];
   topics: string[];
+  topicCounts?: number[];
   totals: Total[];
   activeCohortRooms?: ActiveCohortNotice[];
 };
@@ -905,9 +906,9 @@ export default function LawRoom({
   const [report, setReport] = useState<Report>({ rooms: [], topics: [], totals: [] });
   const [cohort, setClass] = useState("");
   const [term, setTerm] = useState(String(new Date().getFullYear()) + "-1");
-  const [slot, setSlot] = useState(1);
+  const [slot, setSlot] = useState(3);
   const [deckMode, setDeckMode] = useState<"builtin" | "custom">("builtin");
-  const [topic, setTopic] = useState(0);
+  const [topic, setTopic] = useState(15);
   const [cents, setCents] = useState(10);
   const [timeSec, setTimeSec] = useState(30);
   const [doubleLast, setDoubleLast] = useState(true);
@@ -1147,7 +1148,8 @@ export default function LawRoom({
       : "fast";
 
   const groups = [...new Set(report.rooms.map((r) => `${r.term} · ${r.cohort}`))];
-  const questionCountPreview = deckMode === "custom" ? customCards.length : 3;
+  const questionCountPreview =
+    deckMode === "custom" ? customCards.length : report.topicCounts?.[topic] || 3;
 
   return (
     <section className="mb-6 overflow-hidden rounded-3xl border-2 border-[#004389]/20 bg-white text-slate-900 shadow-lg">
@@ -1317,7 +1319,7 @@ export default function LawRoom({
                             : "bg-slate-100 text-slate-600 hover:bg-slate-200"
                         }`}
                       >
-                        📚 15 Bộ đề CTUMP sẵn có
+                        📚 {report.topics.length || 16} Bộ đề CTUMP sẵn có
                       </button>
                       <button
                         type="button"
@@ -1334,20 +1336,50 @@ export default function LawRoom({
                   </div>
 
                   {deckMode === "builtin" ? (
-                    <label className="block text-xs font-bold text-slate-600">
-                      Chọn chủ đề theo bài học
-                      <select
-                        className={field}
-                        value={topic}
-                        onChange={(e) => setTopic(+e.target.value)}
-                      >
-                        {report.topics.map((x, i) => (
-                          <option value={i} key={i} disabled={list.some((r) => r.topic === i)}>
-                            {i + 1}. {x} {list.some((r) => r.topic === i) ? "(Đã dùng)" : ""}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
+                    <div className="space-y-2">
+                      <label className="block text-xs font-bold text-slate-600">
+                        Chọn chủ đề theo bài học
+                        <select
+                          className={field}
+                          value={topic}
+                          onChange={(e) => {
+                            const nextTopic = +e.target.value;
+                            setTopic(nextTopic);
+                            if (nextTopic === 15 && !list.some((r) => r.slot === 3)) {
+                              setSlot(3);
+                            }
+                          }}
+                        >
+                          {report.topics.map((x, i) => {
+                            const qCnt = report.topicCounts?.[i] || 3;
+                            return (
+                              <option value={i} key={i} disabled={list.some((r) => r.topic === i)}>
+                                {i + 1}. {x} [{qCnt} câu]{" "}
+                                {list.some((r) => r.topic === i) ? "(Đã dùng)" : ""}
+                              </option>
+                            );
+                          })}
+                        </select>
+                      </label>
+                      {topic === 15 && (
+                        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50/80 px-3 py-2 text-xs text-amber-900">
+                          <span>
+                            ✨ <strong>Đề xuất Buổi 3:</strong> Bộ <strong>20 câu hỏi</strong>{" "}
+                            Ôn tập tổng hợp Chương 1 (Lý luận chung về Nhà nước &amp; Pháp luật · TS.
+                            Nguyễn Phước Tài), tự động xáo trộn thứ tự A/B/C/D!
+                          </span>
+                          {slot !== 3 && !list.some((r) => r.slot === 3) && (
+                            <button
+                              type="button"
+                              onClick={() => setSlot(3)}
+                              className="rounded-lg bg-[#004389] px-2.5 py-1 text-[11px] font-bold text-white hover:bg-blue-900"
+                            >
+                              Đặt về Buổi 3
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
                   ) : (
                     <div className="space-y-3">
                       <div className="grid gap-3 sm:grid-cols-2">

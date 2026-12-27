@@ -14,6 +14,7 @@ import {
 import type {
   Attempt,
   ChatMessage,
+  ClassGroupConfig,
   Classroom,
   ClassroomGame,
   DatabaseSchema,
@@ -334,6 +335,19 @@ async function migrateDatabase(pool:Pool,schemaPath:string) {
   await pool.query(
     "ALTER TABLE exam_submissions ADD COLUMN IF NOT EXISTS attempt_history JSONB NOT NULL DEFAULT '[]'::jsonb"
   );
+  await pool.query("ALTER TABLE users ADD COLUMN IF NOT EXISTS group_number INTEGER");
+  await pool.query(
+    "ALTER TABLE users ADD COLUMN IF NOT EXISTS is_group_leader BOOLEAN NOT NULL DEFAULT FALSE"
+  );
+  await pool.query("ALTER TABLE users ADD COLUMN IF NOT EXISTS leader_nominee_id TEXT");
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS class_group_settings (
+      class_name TEXT PRIMARY KEY,
+      group_count INTEGER NOT NULL DEFAULT 6 CHECK (group_count BETWEEN 2 AND 12),
+      locked BOOLEAN NOT NULL DEFAULT FALSE,
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+  `);
   // Auto-backfill existing student classes into classrooms table without touching any existing rows
   const existingClasses = await pool.query(
     "SELECT DISTINCT class_name FROM users WHERE role = 'student' AND TRIM(class_name) <> ''"
@@ -525,6 +539,7 @@ function ensureLocalDb(): DatabaseSchema {
     return {
       users: parsed.users || [],
       classrooms: parsed.classrooms || [],
+      classGroupSettings: parsed.classGroupSettings || [],
       lessons: parsed.lessons || [],
       questions: parsed.questions || [],
       attempts: parsed.attempts || [],
@@ -628,6 +643,12 @@ function mapPgUser(r: Record<string, unknown>): User {
     className: String(r.class_name || ""),
     gender: r.gender ? decryptField(String(r.gender)) : "",
     dob: r.dob ? decryptField(String(r.dob)) : "",
+    groupNumber:
+      r.group_number === null || r.group_number === undefined
+        ? null
+        : Number(r.group_number),
+    isGroupLeader: Boolean(r.is_group_leader),
+    leaderNomineeId: r.leader_nominee_id ? String(r.leader_nominee_id) : null,
     role: r.role as User["role"],
     passwordHash: String(r.password_hash),
     mustChangePassword: Boolean(r.must_change_password),
@@ -2759,6 +2780,194 @@ export const db = {
       if (idx >= 0) store.examSubmissions[idx] = sub;
       else store.examSubmissions.push(sub);
       return sub;
+    });
+  },
+
+  // ---------- STUDENT GROUPS & TEAM LEADER NOMINATIONS ----------
+  async getClassGroupConfig(className: string): Promise<ClassGroupConfig> {
+    const clean = className.trim();
+    if (USE_POSTGRES) {
+      await ensurePgSchema();
+      const { rows } = await getPgPool().query(
+        "SELECT class_name, group_count, locked, updated_at FROM class_group_settings WHERE class_name = $1 LIMIT 1",
+        [clean]
+      );
+      if (rows[0]) {
+        return {
+          className: String(rows[0].class_name),
+          groupCount: Math.max(2, Math.min(12, Number(rows[0].group_count || 6))),
+          locked: Boolean(rows[0].locked),
+          updatedAt: new Date(String(rows[0].updated_at)).toISOString(),
+        };
+      }
+      return {
+        className: clean,
+        groupCount: 6,
+        locked: false,
+        updatedAt: new Date().toISOString(),
+      };
+    }
+    const list = ensureLocalDb().classGroupSettings || [];
+    const found = list.find((c) => c.className.toLowerCase() === clean.toLowerCase());
+    return (
+      found || {
+        className: clean,
+        groupCount: 6,
+        locked: false,
+        updatedAt: new Date().toISOString(),
+      }
+    );
+  },
+
+  async upsertClassGroupConfig(
+    className: string,
+    groupCount: number,
+    locked: boolean
+  ): Promise<ClassGroupConfig> {
+    const clean = className.trim();
+    const safeCount = Math.max(2, Math.min(12, Math.floor(groupCount || 6)));
+    const now = new Date().toISOString();
+    if (USE_POSTGRES) {
+      await ensurePgSchema();
+      const pool = getPgPool();
+      await pool.query(
+        `INSERT INTO class_group_settings (class_name, group_count, locked, updated_at)
+         VALUES ($1, $2, $3, $4)
+         ON CONFLICT (class_name) DO UPDATE SET
+           group_count = EXCLUDED.group_count,
+           locked = EXCLUDED.locked,
+           updated_at = EXCLUDED.updated_at`,
+        [clean, safeCount, locked, now]
+      );
+      // If group_count was shrunk, unassign students whose group_number > safeCount
+      await pool.query(
+        `UPDATE users
+         SET group_number = NULL, is_group_leader = FALSE, leader_nominee_id = NULL
+         WHERE role = 'student' AND class_name = $1 AND group_number > $2`,
+        [clean, safeCount]
+      );
+      return { className: clean, groupCount: safeCount, locked, updatedAt: now };
+    }
+    return withLocalWrite((store) => {
+      store.classGroupSettings = store.classGroupSettings || [];
+      const cfg: ClassGroupConfig = {
+        className: clean,
+        groupCount: safeCount,
+        locked,
+        updatedAt: now,
+      };
+      const idx = store.classGroupSettings.findIndex(
+        (c) => c.className.toLowerCase() === clean.toLowerCase()
+      );
+      if (idx >= 0) store.classGroupSettings[idx] = cfg;
+      else store.classGroupSettings.push(cfg);
+      for (const u of store.users) {
+        if (
+          u.role === "student" &&
+          u.className.toLowerCase() === clean.toLowerCase() &&
+          (u.groupNumber || 0) > safeCount
+        ) {
+          u.groupNumber = null;
+          u.isGroupLeader = false;
+          u.leaderNomineeId = null;
+        }
+      }
+      return cfg;
+    });
+  },
+
+  async setStudentGroup(studentId: string, groupNumber: number | null): Promise<PublicUser | null> {
+    if (USE_POSTGRES) {
+      await ensurePgSchema();
+      const pool = getPgPool();
+      const current = await this.findUserById(studentId);
+      if (!current || current.role !== "student") return null;
+      const changed = (current.groupNumber ?? null) !== groupNumber;
+      if (changed) {
+        // Clear any nominations in the old group pointing to this student
+        await pool.query(
+          "UPDATE users SET leader_nominee_id = NULL WHERE leader_nominee_id = $1",
+          [studentId]
+        );
+        await pool.query(
+          `UPDATE users
+           SET group_number = $1, is_group_leader = FALSE, leader_nominee_id = NULL
+           WHERE id = $2`,
+          [groupNumber, studentId]
+        );
+      }
+      const updated = await this.findUserById(studentId);
+      return updated ? toPublicUser(updated) : null;
+    }
+    return withLocalWrite((store) => {
+      const u = store.users.find((x) => x.id === studentId && x.role === "student");
+      if (!u) return null;
+      if ((u.groupNumber ?? null) !== groupNumber) {
+        for (const other of store.users) {
+          if (other.leaderNomineeId === studentId) other.leaderNomineeId = null;
+        }
+        u.groupNumber = groupNumber;
+        u.isGroupLeader = false;
+        u.leaderNomineeId = null;
+      }
+      return toPublicUser(u);
+    });
+  },
+
+  async nominateGroupLeader(
+    studentId: string,
+    nomineeStudentId: string | null
+  ): Promise<PublicUser | null> {
+    if (USE_POSTGRES) {
+      await ensurePgSchema();
+      await getPgPool().query("UPDATE users SET leader_nominee_id = $1 WHERE id = $2", [
+        nomineeStudentId,
+        studentId,
+      ]);
+      const updated = await this.findUserById(studentId);
+      return updated ? toPublicUser(updated) : null;
+    }
+    return withLocalWrite((store) => {
+      const u = store.users.find((x) => x.id === studentId && x.role === "student");
+      if (!u) return null;
+      u.leaderNomineeId = nomineeStudentId;
+      return toPublicUser(u);
+    });
+  },
+
+  async setOfficialGroupLeader(
+    className: string,
+    groupNumber: number,
+    leaderStudentId: string | null
+  ): Promise<void> {
+    const clean = className.trim();
+    if (USE_POSTGRES) {
+      await ensurePgSchema();
+      const pool = getPgPool();
+      await pool.query(
+        `UPDATE users SET is_group_leader = FALSE
+         WHERE role = 'student' AND class_name = $1 AND group_number = $2`,
+        [clean, groupNumber]
+      );
+      if (leaderStudentId) {
+        await pool.query(
+          `UPDATE users SET is_group_leader = TRUE
+           WHERE id = $1 AND role = 'student' AND class_name = $2 AND group_number = $3`,
+          [leaderStudentId, clean, groupNumber]
+        );
+      }
+      return;
+    }
+    await withLocalWrite((store) => {
+      for (const u of store.users) {
+        if (
+          u.role === "student" &&
+          u.className.toLowerCase() === clean.toLowerCase() &&
+          u.groupNumber === groupNumber
+        ) {
+          u.isGroupLeader = Boolean(leaderStudentId && u.id === leaderStudentId);
+        }
+      }
     });
   },
 };

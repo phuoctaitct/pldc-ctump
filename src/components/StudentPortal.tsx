@@ -25,6 +25,7 @@ import {
   ShieldCheck,
   Sparkles,
   UserCircle2,
+  Users,
 } from "lucide-react";
 import { BrandHeader } from "./BrandHeader";
 import { DropdownMenuBar, type DropdownGroup } from "./DropdownMenuBar";
@@ -35,6 +36,7 @@ import LawRoom from "./LawRoom";
 import { ClassroomGameStudent } from "./ClassroomGameStudent";
 import { ExamStudentRunner } from "./ExamStudentRunner";
 import { ClassroomChatPanel } from "./ClassroomChatPanel";
+import { StudentGroupPanel } from "./StudentGroupPanel";
 import { GlowingCtumpLogo } from "./GlowingCtumpLogo";
 import type {
   Attempt,
@@ -59,6 +61,7 @@ type StudentView =
   | "lessons_pptx"
   | "classroom_games"
   | "online_exam"
+  | "student_groups"
   | "attendance"
   | "chat_online"
   | "qna_list"
@@ -387,9 +390,21 @@ export function StudentPortal({
     },
     {
       id: "account",
-      label: "Tài khoản & Bảo mật",
+      label: "Nhóm học & Tài khoản",
       icon: <UserCircle2 className="h-4 w-4" />,
       items: [
+        {
+          id: "student_groups",
+          label: user.groupNumber
+            ? `Nhóm học của tôi (Nhóm ${user.groupNumber}${user.isGroupLeader ? " · 👑" : ""})`
+            : "Chọn Nhóm học tập & Đề xuất Nhóm trưởng",
+          description: "Mỗi sinh viên chọn 1 nhóm trong lớp để thi đấu nhóm & bình chọn Nhóm trưởng",
+          icon: <Users className="h-4 w-4" />,
+          onSelect: () => {
+            setSelectedLessonId(null);
+            setActiveView("student_groups");
+          },
+        },
         {
           id: "account_password",
           label: "Đổi mật khẩu cá nhân",
@@ -454,9 +469,24 @@ export function StudentPortal({
         <section className="mb-6 overflow-hidden rounded-2xl bg-gradient-to-r from-[#002B5C] via-[#004389] to-[#9B0A22] p-5 text-white shadow-md sm:p-6">
           <div className="flex flex-wrap items-center justify-between gap-4">
             <div>
-              <div className="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-3 py-1 text-[11px] font-bold">
-                <Lock className="h-3 w-3 text-emerald-300" />
-                Không gian học tập riêng tư của {user.fullName} ({user.studentCode})
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-3 py-1 text-[11px] font-bold">
+                  <Lock className="h-3 w-3 text-emerald-300" />
+                  Không gian học tập riêng tư của {user.fullName} ({user.studentCode})
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedLessonId(null);
+                    setActiveView("student_groups");
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-full bg-amber-400 px-3 py-1 text-[11px] font-extrabold text-slate-950 shadow-sm transition hover:bg-amber-300"
+                >
+                  <Users className="h-3 w-3" />
+                  {user.groupNumber
+                    ? `Nhóm ${user.groupNumber}${user.isGroupLeader ? " · 👑 Nhóm trưởng" : ""}`
+                    : "Chọn Nhóm học tập →"}
+                </button>
               </div>
               <h2 className="mt-2 text-lg font-extrabold sm:text-2xl">
                 Thượng tôn pháp luật – Vững vàng y đức.
@@ -1158,6 +1188,22 @@ export function StudentPortal({
                   </button>
                 </form>
               </div>
+            )}
+
+            {/* VIEW: STUDENT GROUP SELECTION & TEAM LEADER NOMINATION */}
+            {activeView === "student_groups" && (
+              <StudentGroupPanel
+                role="student"
+                currentUser={user}
+                onGroupUpdated={(groupNumber, isGroupLeader) => {
+                  if (
+                    user.groupNumber !== groupNumber ||
+                    Boolean(user.isGroupLeader) !== isGroupLeader
+                  ) {
+                    onUserUpdated({ ...user, groupNumber, isGroupLeader });
+                  }
+                }}
+              />
             )}
 
             {/* VIEW 6: PRIVACY & CTUMP BRAND SHOWCASE */}

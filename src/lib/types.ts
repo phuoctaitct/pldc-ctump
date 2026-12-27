@@ -8,6 +8,9 @@ export interface User {
   className: string;
   gender?: string;
   dob?: string;
+  groupNumber?: number | null;
+  isGroupLeader?: boolean;
+  leaderNomineeId?: string | null;
   role: UserRole;
   passwordHash: string;
   mustChangePassword: boolean;
@@ -17,6 +20,34 @@ export interface User {
 }
 
 export type PublicUser = Omit<User, "passwordHash">;
+
+export interface ClassGroupConfig {
+  className: string;
+  groupCount: number;
+  locked: boolean;
+  updatedAt: string;
+}
+
+export interface ClassGroupMember {
+  id: string;
+  fullName: string;
+  studentCode: string;
+  email?: string;
+  isGroupLeader: boolean;
+  leaderNomineeId?: string | null;
+  nominationVotes: number;
+}
+
+export interface ClassGroupSummary {
+  groupNumber: number;
+  memberCount: number;
+  officialLeaderId: string | null;
+  officialLeaderName: string | null;
+  proposedLeaderId: string | null;
+  proposedLeaderName: string | null;
+  proposedVotes: number;
+  members?: ClassGroupMember[];
+}
 
 export interface Classroom {
   id: string;
@@ -364,6 +395,7 @@ export interface SystemSettings {
 export interface DatabaseSchema {
   users: User[];
   classrooms?: Classroom[];
+  classGroupSettings?: ClassGroupConfig[];
   lessons: Lesson[];
   questions: Question[];
   attempts: Attempt[];

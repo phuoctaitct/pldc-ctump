@@ -572,6 +572,7 @@ export function ClassroomGameLecturer({
         <MillionaireLawGame
           role="lecturer"
           students={students}
+          classes={classes}
           onRewardSaved={() => {
             void loadGames();
             onScoresChanged();

@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { db, generateId } from "@/lib/db";
 import { getSessionFromCookies } from "@/lib/security";
+import { pushAttendanceToGoogleSheet } from "@/lib/google-sheet";
 
 const ACTIVITY_META = {
   treasure_3d: {
@@ -13,7 +14,13 @@ const ACTIVITY_META = {
     gameId: "game_builtin_millionaire",
     pinCode: "ALTP10",
     title: "Ai Là Triệu Phú Pháp Lý CTUMP",
-    description: "Trò chơi ghế nóng 10 mốc câu hỏi Pháp luật Đại cương kèm 3 quyền trợ giúp.",
+    description: "Trò chơi ghế nóng Pháp luật Đại cương (Chương 2 Bài 1 & Tổng hợp) kèm 3 quyền trợ giúp.",
+  },
+  millionaire_team: {
+    gameId: "game_builtin_millionaire_team",
+    pinCode: "ALTPN6",
+    title: "Ai Là Triệu Phú Đấu Nhóm — Chương 2 Bài 1 (Luật Hiến pháp)",
+    description: "Thi đấu đối kháng giữa các nhóm lớp học (20 câu Chương 2 - Bài 1) và cộng điểm cho toàn bộ thành viên nhóm thắng.",
   },
   mock_trial_3d: {
     gameId: "game_builtin_mocktrial3d",
@@ -93,7 +100,10 @@ export async function POST(request: Request) {
     }
 
     const awarded = [];
+    const seenIds = new Set<string>();
     for (const sid of targetStudentIds) {
+      if (seenIds.has(sid)) continue;
+      seenIds.add(sid);
       const st = await db.findUserById(sid);
       if (!st || st.role !== "student") continue;
       const sub = await db.upsertGameSubmission({
@@ -113,14 +123,31 @@ export async function POST(request: Request) {
       awarded.push(sub);
     }
 
+    // Auto-sync to Google Sheet if configured
+    const settings = await db.getSettings();
+    let sheetSynced = false;
+    if (settings.googleSheetAutoSync && settings.googleSheetWebhookUrl) {
+      try {
+        await pushAttendanceToGoogleSheet();
+        sheetSynced = true;
+      } catch (sheetErr) {
+        console.warn("[POST /api/games/activity] Auto-sync Google Sheet warning:", sheetErr);
+      }
+    }
+
+    const teamLabel = typeof body.teamLabel === "string" ? body.teamLabel.trim() : "";
+
     return NextResponse.json({
       ok: true,
       awardedCount: awarded.length,
       bonusPointsAwarded: requestedBonus,
+      sheetSynced,
       message:
         actor.role === "student"
           ? `Chúc mừng! Bạn đã được cộng +${requestedBonus} điểm thưởng chuyên cần từ "${meta.title}"!`
-          : `Đã cộng +${requestedBonus} điểm thưởng chuyên cần cho ${awarded.length} sinh viên!`,
+          : teamLabel
+            ? `Đã cộng +${requestedBonus} điểm thưởng chuyên cần cho toàn bộ ${awarded.length} thành viên ${teamLabel}!${sheetSynced ? " (Đã tự động đồng bộ Google Sheet)" : ""}`
+            : `Đã cộng +${requestedBonus} điểm thưởng chuyên cần cho ${awarded.length} sinh viên!${sheetSynced ? " (Đã tự động đồng bộ Google Sheet)" : ""}`,
       submissions: awarded,
     });
   } catch (err) {
