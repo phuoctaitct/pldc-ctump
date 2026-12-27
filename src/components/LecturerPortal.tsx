@@ -41,6 +41,7 @@ import {
 import { BrandHeader } from "./BrandHeader";
 import { DropdownMenuBar, type DropdownGroup } from "./DropdownMenuBar";
 import {TeacherSlides} from "./PptxLessonViewer";
+import CourseImport from "./CourseImport";
 import LawRoom from "./LawRoom";
 import { ClassroomGameLecturer } from "./ClassroomGameLecturer";
 import { ExamLecturerManager } from "./ExamLecturerManager";
@@ -363,9 +364,9 @@ export function LecturerPortal({
   const allChapterOptions = useMemo(() => {
     const defaults = [
       "Chương 1: Đại cương Nhà nước & Pháp luật",
-      "Chương 2: Pháp luật Y tế & Hành nghề",
-      "Chương 3: Vi phạm pháp luật & Trách nhiệm pháp lý",
-      "Chương 4: Pháp luật về Phòng chống tham nhũng",
+      "Chương 2: Các ngành luật cơ bản",
+      "Chương 3: Phòng, chống tham nhũng, tiêu cực",
+      "Chương 4: Pháp luật về y tế",
     ];
     return Array.from(new Set([...defaults, ...chapters])).sort((a, b) =>
       a.localeCompare(b, "vi", { numeric: true })
@@ -1195,6 +1196,7 @@ export function LecturerPortal({
                     </option>
                   ))}
                 </select>
+                <CourseImport done={loadLessons}/>
                 <button
                   type="button"
                   onClick={() => openAddLessonForChapter("pptx")}

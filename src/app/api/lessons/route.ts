@@ -178,6 +178,7 @@ async function createLesson(request: Request, checkOnly: boolean) {
       return NextResponse.json({error:"Vui lòng kiểm tra tài khoản giảng viên."},{status:403});
     }
     const contentType = request.headers.get("content-type") || "";
+    let batchId = "";
     let title = "";
     let chapter = "Chương 1";
     let description = "";
@@ -222,6 +223,19 @@ async function createLesson(request: Request, checkOnly: boolean) {
 
       let file = formData.get("pptxFile") as File | null;
       if(formData.has("restoreLayout")&&(!file?.size||type!=="pptx"))return NextResponse.json({error:"Thiếu PPTX"},{status:400})
+      if(formData.get('courseImport')==='1'){
+        const match=file?.name.normalize('NFC').match(/^Chương ([234]) - Bài ([1-5]) - (.+)\.pptx$/i)
+        if(!match||match[1]==='3'&&Number(match[2])>3||type!=='pptx'||!file?.size)return NextResponse.json({error:'Sai tên tệp.'},{status:400})
+        batchId='pldc-pptx-'+match[1]+'-'+match[2]
+        title=file.name.normalize('NFC').slice(0,-5)
+        chapter=({2:'Chương 2: Các ngành luật cơ bản',3:'Chương 3: Phòng, chống tham nhũng, tiêu cực',4:'Chương 4: Pháp luật về y tế'} as Record<string,string>)[match[1]]
+        if(formData.get('part')==='0'||!formData.has('uploadId')){
+          const existing=(await db.lessonHeaders(true)).find(l=>l.type==='pptx'&&(l.id===batchId||l.title===title||l.pptxFileName===file?.name))
+          if(existing)return NextResponse.json({exists:true,count:existing.countHint})
+        }
+        attendancePoints=0;penaltyPoints=0;rawQuestions=[]
+        description='Bài giảng tự học. Điểm trò chơi được ghi riêng tại phòng học trên lớp.'
+      }
       const upload = String(formData.get("uploadId") || "");
       if (upload && type === "pptx") {
         const size = Number(formData.get("fileSize"));
@@ -274,6 +288,7 @@ async function createLesson(request: Request, checkOnly: boolean) {
         const buf = Buffer.from(arrayBuf);
         pptxFileName = file.name;
         slides = await parsePptxBuffer(buf, title || file.name);
+        if(batchId && (!slides.length||!slides.some(s=>s.layout)))return NextResponse.json({error:"Không đọc được bố cục."},{status:400})
         if(formData.has("restoreLayout")){
           const id=String(formData.get("restoreLayout"))
           const old=await db.getLessonById(id)
@@ -289,7 +304,7 @@ async function createLesson(request: Request, checkOnly: boolean) {
           if(!result.rowCount)return NextResponse.json({error:"Đã có bố cục riêng. Không ghi đè."},{status:409})
           return NextResponse.json({restored:true})
         }
-        if (buf.length <= 8 * 1024 * 1024) {
+        if (!batchId && buf.length <= 8 * 1024 * 1024) {
           pptxFileData = buf.toString("base64");
         }
       } else if (type === "pptx") {
@@ -350,7 +365,7 @@ async function createLesson(request: Request, checkOnly: boolean) {
       );
     }
 
-    const lessonId = generateId("les");
+    const lessonId = batchId||generateId("les");
     const now = new Date().toISOString();
     const validQuestions = rawQuestions.filter(
       (q) => q.prompt?.trim() && Array.isArray(q.options) && q.options.filter(Boolean).length >= 2
