@@ -601,7 +601,7 @@ export function ClassroomGameLecturer({
                     <div className="flex items-center gap-2">
                       <Sparkles className="h-5 w-5 text-amber-300" />
                       <h4 className="text-base font-extrabold sm:text-lg">
-                        Bộ 8 Trò Chơi Gọi Điểm Danh 3D — CTUMP Pháp Luật Đại Cương
+                        Vòng Quay Gọi Tên Công Lý — CTUMP Pháp Luật Đại Cương
                       </h4>
                     </div>
                     <p className="mt-0.5 text-xs text-blue-100">

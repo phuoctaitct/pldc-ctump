@@ -307,8 +307,8 @@ export function StudentPortal({
       items: [
         {
           id: "classroom_games",
-          label: "Vào phòng QR & trò chơi trên lớp",
-          description: "Nhập mã PIN giảng viên chiếu trên lớp để thi đua nhận điểm thưởng",
+          label: "Đấu trường Kahoot & Trò chơi trên lớp",
+          description: "Nhập mã PIN / quét QR trả lời cùng cả lớp kiểu Kahoot & tự luyện tình huống 3D",
           icon: <Gamepad2 className="h-4 w-4" />,
           onSelect: () => {
             setSelectedLessonId(null);

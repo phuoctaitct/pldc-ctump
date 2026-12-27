@@ -970,8 +970,8 @@ export function LecturerPortal({
       items: [
         {
           id: "classroom_games",
-          label: "Phòng QR & trò chơi trên lớp",
-          description: "Vòng quay gọi tên theo danh sách lớp & Đấu trường mã PIN",
+          label: "Đấu trường Kahoot & Trò chơi trên lớp",
+          description: "Thi đố cả lớp kiểu Kahoot (đồng hồ + thống kê A/B/C/D), Vòng quay gọi tên & tình huống 3D",
           icon: <Gamepad2 className="h-4 w-4" />,
           onSelect: () => setActiveView("classroom_games"),
         },
