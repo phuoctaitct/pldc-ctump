@@ -189,6 +189,7 @@ async function createLesson(request: Request, checkOnly: boolean) {
     let attendancePoints = 10;
     let penaltyPoints = 2;
     let defaultTimeoutSeconds = 8;
+    let maxAttempts = 1;
     let targetClass = "all";
     let availableFrom: string | null = null;
     let availableUntil: string | null = null;
@@ -212,6 +213,7 @@ async function createLesson(request: Request, checkOnly: boolean) {
         5,
         Math.min(60, Number(formData.get("defaultTimeoutSeconds") || 8))
       );
+      maxAttempts = Math.max(1, Math.min(99, Math.floor(Number(formData.get("maxAttempts") || 1))));
       targetClass = String(formData.get("targetClass") || "all").trim() || "all";
       const rawFrom = String(formData.get("availableFrom") || "").trim();
       const rawUntil = String(formData.get("availableUntil") || "").trim();
@@ -327,6 +329,7 @@ async function createLesson(request: Request, checkOnly: boolean) {
         5,
         Math.min(60, Number(body.defaultTimeoutSeconds || 8))
       );
+      maxAttempts = Math.max(1, Math.min(99, Math.floor(Number(body.maxAttempts || 1))));
       targetClass = String(body.targetClass || "all").trim() || "all";
       availableFrom = body.availableFrom ? new Date(String(body.availableFrom)).toISOString() : null;
       availableUntil = body.availableUntil ? new Date(String(body.availableUntil)).toISOString() : null;
@@ -412,6 +415,7 @@ async function createLesson(request: Request, checkOnly: boolean) {
       attendancePoints,
       penaltyPoints,
       defaultTimeoutSeconds,
+      maxAttempts,
       targetClass,
       availableFrom,
       availableUntil,

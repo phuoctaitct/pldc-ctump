@@ -106,6 +106,7 @@ export interface Lesson {
   attendancePoints: number;
   penaltyPoints: number;
   defaultTimeoutSeconds: number;
+  maxAttempts?: number; // Số lần xem & làm lại tối đa cho Video/Bài giảng (1..99, mặc định 1; luôn lấy điểm cao nhất)
   targetClass?: string; // "all" hoặc tên lớp cụ thể (cách ly giữa các lớp)
   availableFrom?: string | null; // ISO timestamp thời hạn bắt đầu cho phép học
   availableUntil?: string | null; // ISO timestamp thời hạn kết thúc
@@ -150,6 +151,16 @@ export interface Attempt {
 
 export type ProgressStatus = "not_started" | "in_progress" | "completed";
 
+export interface LessonAttemptSummary {
+  attemptNumber: number;
+  attendanceScore: number;
+  correctCount: number;
+  wrongCount: number;
+  missedCount: number;
+  totalPenalty: number;
+  completedAt: string;
+}
+
 export interface LessonProgress {
   id: string;
   studentId: string;
@@ -164,6 +175,8 @@ export interface LessonProgress {
   wrongCount: number;
   missedCount: number;
   totalPenalty: number;
+  attemptNumber?: number;
+  attemptHistory?: LessonAttemptSummary[];
   status: ProgressStatus;
   updatedAt: string;
 }

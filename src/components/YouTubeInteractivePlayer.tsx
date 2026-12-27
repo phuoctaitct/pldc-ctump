@@ -11,10 +11,12 @@ import {
   Pause,
   Play,
   PlayCircle,
+  RefreshCw,
   RotateCcw,
   ShieldAlert,
   ShieldCheck,
   Timer,
+  Trophy,
   Volume2,
   VolumeX,
   XCircle,
@@ -118,6 +120,9 @@ export function YouTubeInteractivePlayer({
   const [duration, setDuration] = useState(lesson.durationSeconds || 0);
   const [attempts, setAttempts] = useState<Attempt[]>(initialAttempts);
   const [progress, setProgress] = useState<LessonProgress | null>(initialProgress);
+  const [activeHashes, setActiveHashes] = useState<BlindCheckpointHash[]>(checkpointHashes);
+  const [retrying, setRetrying] = useState(false);
+  const [retryError, setRetryError] = useState<string | null>(null);
   const [activeQuestion, setActiveQuestion] = useState<Question | null>(null);
   const [loadingCheckpoint, setLoadingCheckpoint] = useState(false);
   const [countdown, setCountdown] = useState<number>(0);
@@ -130,7 +135,15 @@ export function YouTubeInteractivePlayer({
   } | null>(null);
   const [antiSkipNotice, setAntiSkipNotice] = useState<string | null>(null);
 
-  const totalQs = totalQuestionCount ?? checkpointHashes.length + initialAttempts.length;
+  const totalQs = totalQuestionCount ?? activeHashes.length + initialAttempts.length;
+  const maxAttempts = Math.max(1, lesson.maxAttempts || 1);
+  const currentAttemptNum = Math.max(1, progress?.attemptNumber || 1);
+  const attemptHistory = progress?.attemptHistory || [];
+  const remainingRetries = Math.max(0, maxAttempts - currentAttemptNum);
+
+  useEffect(() => {
+    setActiveHashes(checkpointHashes);
+  }, [checkpointHashes]);
 
   const answeredIds = useMemo(
     () => new Set(attempts.map((a) => a.questionId)),
@@ -234,7 +247,7 @@ export function YouTubeInteractivePlayer({
   // Find the first blind checkpoint hash matching any integer second in [fromSec, toSec]
   const findMatchingCheckpointInRange = useCallback(
     (fromSec: number, toSec: number): { questionId: string; matchedSec: number } | null => {
-      const pending = checkpointHashes.filter((cp) => !answeredIdsRef.current.has(cp.questionId));
+      const pending = activeHashes.filter((cp) => !answeredIdsRef.current.has(cp.questionId));
       if (pending.length === 0) return null;
       const start = Math.max(0, Math.floor(fromSec));
       const end = Math.max(start, Math.floor(toSec));
@@ -249,7 +262,7 @@ export function YouTubeInteractivePlayer({
       }
       return null;
     },
-    [checkpointHashes]
+    [activeHashes]
   );
 
   useEffect(() => {
@@ -518,7 +531,58 @@ export function YouTubeInteractivePlayer({
     setIsPlaying(true);
   };
 
+  const handleStartRetry = async () => {
+    if (retrying || remainingRetries <= 0) return;
+    const confirmed = window.confirm(
+      `Bắt đầu lượt xem & làm lại thứ ${currentAttemptNum + 1}/${maxAttempts}?\n\n` +
+        `• Video sẽ quay về 00:00 để bạn nghe giảng lại và trả lời đầy đủ các câu hỏi.\n` +
+        `• Điểm chuyên cần luôn giữ MỨC CAO NHẤT bạn đạt được giữa các lượt (không bị giảm điểm).`
+    );
+    if (!confirmed) return;
+
+    setRetrying(true);
+    setRetryError(null);
+    try {
+      const res = await fetch(`/api/lessons/${lesson.id}/retry`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setRetryError(data.error || "Không thể bắt đầu lượt xem & làm lại.");
+        return;
+      }
+      // Reset local player & attempt state cleanly for the new pass while keeping highest recorded score!
+      setAttempts([]);
+      setActiveQuestion(null);
+      setFeedback(null);
+      setActiveHashes(data.checkpointHashes || []);
+      maxWatchedSecRef.current = 0;
+      lastCheckedSecRef.current = -1;
+      setMaxWatchedDisplay(0);
+      setCurrentTime(0);
+      playerRef.current?.pauseVideo();
+      playerRef.current?.seekTo(0, true);
+      setIsPlaying(false);
+      if (data.progress) {
+        setProgress(data.progress);
+        onProgressUpdated(data.progress);
+      }
+      showNotice(
+        `Đã mở lượt xem & làm lại thứ ${data.progress?.attemptNumber || currentAttemptNum + 1}/${maxAttempts}! Bấm Phát để nghe lại từ 00:00 (luôn lấy điểm cao nhất).`
+      );
+    } catch {
+      setRetryError("Lỗi kết nối khi khởi tạo lượt làm lại. Vui lòng thử lại.");
+    } finally {
+      setRetrying(false);
+    }
+  };
+
   const answeredCount = attempts.length;
+  const currentPassScore = Math.max(
+    0,
+    Math.round(attempts.reduce((s, a) => s + a.scoreDelta, 0) * 100) / 100
+  );
   const progressPct =
     totalQs > 0 ? Math.min(100, Math.round((answeredCount / totalQs) * 100)) : 0;
 
@@ -871,13 +935,22 @@ export function YouTubeInteractivePlayer({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <span className="rounded-xl bg-blue-50 px-3 py-1.5 text-xs font-bold text-[#004389]">
-              Điểm chuyên cần: {progress?.attendanceScore ?? 0} /{" "}
+            <span className="rounded-xl bg-indigo-50 px-3 py-1.5 text-xs font-extrabold text-indigo-800">
+              Lượt {currentAttemptNum} / {maxAttempts}
+            </span>
+            <span className="inline-flex items-center gap-1 rounded-xl bg-blue-50 px-3 py-1.5 text-xs font-bold text-[#004389]">
+              <Trophy className="h-3.5 w-3.5 text-amber-500" />
+              Điểm cao nhất: {progress?.attendanceScore ?? 0} /{" "}
               {progress?.maxScore ?? lesson.attendancePoints}
             </span>
+            {currentAttemptNum > 1 && answeredCount < totalQs && (
+              <span className="rounded-xl bg-slate-100 px-3 py-1.5 text-xs font-bold text-slate-700">
+                Lượt {currentAttemptNum}: {currentPassScore}đ
+              </span>
+            )}
             {(progress?.totalPenalty ?? 0) > 0 && (
               <span className="rounded-xl bg-red-50 px-3 py-1.5 text-xs font-bold text-[#C8102E]">
-                Bị trừ: -{progress?.totalPenalty}
+                Bị trừ (lượt tốt nhất): -{progress?.totalPenalty}
               </span>
             )}
           </div>
@@ -886,7 +959,9 @@ export function YouTubeInteractivePlayer({
         {/* Clean Progress Bar without revealing any timestamps */}
         <div className="mt-4">
           <div className="flex items-center justify-between text-[11px] font-bold text-slate-500">
-            <span>Hoàn thành câu hỏi chuyên cần</span>
+            <span>
+              Hoàn thành câu hỏi chuyên cần (Lượt {currentAttemptNum}/{maxAttempts})
+            </span>
             <span className="text-[#004389]">{progressPct}%</span>
           </div>
           <div className="mt-1.5 h-2.5 w-full overflow-hidden rounded-full bg-slate-100">
@@ -897,12 +972,76 @@ export function YouTubeInteractivePlayer({
           </div>
         </div>
 
+        {/* History of completed attempts (Highest score highlighted!) */}
+        {attemptHistory.length > 0 && (
+          <div className="mt-4 flex flex-wrap items-center gap-2 rounded-xl border border-slate-100 bg-slate-50/80 px-3.5 py-2.5 text-xs">
+            <span className="font-bold text-slate-500">Lịch sử các lượt đã làm:</span>
+            {attemptHistory.map((h) => {
+              const isBest = h.attendanceScore === (progress?.attendanceScore ?? 0);
+              return (
+                <span
+                  key={h.attemptNumber}
+                  className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 font-bold ${
+                    isBest
+                      ? "bg-amber-100 text-amber-900 ring-1 ring-amber-300"
+                      : "bg-white text-slate-600 ring-1 ring-slate-200"
+                  }`}
+                >
+                  Lượt {h.attemptNumber}: {h.attendanceScore}đ ({h.correctCount}/{totalQs} đúng)
+                  {isBest && <span>🏆</span>}
+                </span>
+              );
+            })}
+          </div>
+        )}
+
+        {retryError && (
+          <div className="mt-3 rounded-xl border border-red-200 bg-red-50 px-4 py-2.5 text-xs font-bold text-[#C8102E]">
+            {retryError}
+          </div>
+        )}
+
         {totalQs > 0 && answeredCount >= totalQs && (
-          <div className="mt-4 flex items-center gap-2.5 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-bold text-emerald-800">
-            <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
-            <span>
-              Bạn đã hoàn thành đầy đủ toàn bộ {totalQs} câu hỏi chuyên cần trong video bài giảng này!
-            </span>
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-bold text-emerald-800">
+            <div className="flex items-start gap-2.5">
+              <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
+              <div>
+                <p>
+                  Bạn đã hoàn thành Lượt {currentAttemptNum}/{maxAttempts} ({totalQs}/{totalQs} câu
+                  hỏi)! Điểm chuyên cần cao nhất được ghi nhận:{" "}
+                  <strong className="text-[#004389]">
+                    {progress?.attendanceScore ?? 0} / {progress?.maxScore ?? lesson.attendancePoints}
+                  </strong>
+                  .
+                </p>
+                {remainingRetries > 0 ? (
+                  <p className="mt-0.5 font-medium text-emerald-700">
+                    Nếu còn câu làm sai hoặc bỏ lỡ, bạn còn{" "}
+                    <strong>{remainingRetries} lượt xem lại &amp; làm lại</strong> — hệ thống luôn
+                    chọn điểm cao nhất.
+                  </p>
+                ) : (
+                  <p className="mt-0.5 font-medium text-emerald-700">
+                    Bạn đã dùng hết {maxAttempts}/{maxAttempts} lượt làm bài. Bạn vẫn có thể xem lại
+                    video để ôn tập kiến thức.
+                  </p>
+                )}
+              </div>
+            </div>
+
+            {remainingRetries > 0 && (
+              <button
+                type="button"
+                disabled={retrying}
+                onClick={handleStartRetry}
+                className="btn-crimson shrink-0 py-2 text-xs"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${retrying ? "animate-spin" : ""}`} />
+                {retrying
+                  ? "Đang mở lượt mới..."
+                  : `Xem lại Video & Làm lại (Còn ${remainingRetries} lượt)`}
+              </button>
+            )}
           </div>
         )}
       </div>

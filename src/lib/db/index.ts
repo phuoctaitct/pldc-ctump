@@ -21,6 +21,7 @@ import type {
   ExamSubmission,
   GameSubmission,
   Lesson,
+  LessonAttemptSummary,
   LessonProgress,
   OnlineMember,
   PublicUser,
@@ -308,6 +309,15 @@ async function migrateDatabase(pool:Pool,schemaPath:string) {
   );
   await pool.query(
     "ALTER TABLE lessons ADD COLUMN IF NOT EXISTS has_source BOOLEAN NOT NULL DEFAULT FALSE"
+  );
+  await pool.query(
+    "ALTER TABLE lessons ADD COLUMN IF NOT EXISTS max_attempts INTEGER NOT NULL DEFAULT 1"
+  );
+  await pool.query(
+    "ALTER TABLE lesson_progress ADD COLUMN IF NOT EXISTS attempt_number INTEGER NOT NULL DEFAULT 1"
+  );
+  await pool.query(
+    "ALTER TABLE lesson_progress ADD COLUMN IF NOT EXISTS attempt_history JSONB NOT NULL DEFAULT '[]'::jsonb"
   );
   await pool.query(
     "ALTER TABLE exams ADD COLUMN IF NOT EXISTS target_class TEXT NOT NULL DEFAULT 'all'"
@@ -727,6 +737,7 @@ function mapPgLesson(r: Record<string, unknown>): Lesson {
     attendancePoints: Number(r.attendance_points || 10),
     penaltyPoints: Number(r.penalty_points || 2),
     defaultTimeoutSeconds: Number(r.default_timeout_seconds || 8),
+    maxAttempts: Math.max(1, Math.min(99, Number(r.max_attempts || 1))),
     targetClass: r.target_class ? String(r.target_class) : "all",
     availableFrom: r.available_from ? new Date(String(r.available_from)).toISOString() : null,
     availableUntil: r.available_until ? new Date(String(r.available_until)).toISOString() : null,
@@ -790,6 +801,10 @@ function mapPgProgress(r: Record<string, unknown>): LessonProgress {
     wrongCount: Number(r.wrong_count || 0),
     missedCount: Number(r.missed_count || 0),
     totalPenalty: Number(r.total_penalty || 0),
+    attemptNumber: Math.max(1, Number(r.attempt_number || 1)),
+    attemptHistory: Array.isArray(r.attempt_history)
+      ? (r.attempt_history as LessonAttemptSummary[])
+      : [],
     status: r.status as LessonProgress["status"],
     updatedAt: new Date(String(r.updated_at)).toISOString(),
   };
@@ -1504,7 +1519,7 @@ export const db = {
     if(!USE_POSTGRES)return ensureLocalDb().lessons.filter(l=>(includeUnpublished||l.published)&&(!onlyId||l.id===onlyId))
     await ensurePgSchema()
     // CRITICAL PERFORMANCE: Never read TOASTed `slides` or `pptx_file_data` columns here (even slides->>'count' decompresses 255MB of TOAST!).
-    const {rows}=await getPgPool().query(`SELECT id,title,chapter,description,type,youtube_url,youtube_id,pptx_file_name,duration_seconds,attendance_points,penalty_points,default_timeout_seconds,target_class,available_from,available_until,published,created_by,created_at,updated_at,
+    const {rows}=await getPgPool().query(`SELECT id,title,chapter,description,type,youtube_url,youtube_id,pptx_file_name,duration_seconds,attendance_points,penalty_points,default_timeout_seconds,max_attempts,target_class,available_from,available_until,published,created_by,created_at,updated_at,
       has_source, slide_count AS count_hint
       FROM lessons WHERE ($1::boolean OR published) AND ($2::text IS NULL OR id=$2) ORDER BY created_at DESC`,[includeUnpublished,onlyId||null])
     return rows.map(r=>({...mapPgLesson(r),countHint:Number(r.count_hint)||0,hasSource:Boolean(r.has_source)}))
@@ -1526,7 +1541,7 @@ export const db = {
       const sql = includeBinary
         ? "SELECT * FROM lessons WHERE id = $1 LIMIT 1"
         : `SELECT id, title, chapter, description, type, youtube_url, youtube_id, pptx_file_name, slides,
-           duration_seconds, attendance_points, penalty_points, default_timeout_seconds, target_class,
+           duration_seconds, attendance_points, penalty_points, default_timeout_seconds, max_attempts, target_class,
            available_from, available_until, published, created_by, created_at, updated_at
            FROM lessons WHERE id = $1 LIMIT 1`;
       const { rows } = await getPgPool().query(sql, [lessonId]);
@@ -1543,8 +1558,8 @@ export const db = {
       try {
         await pool.query("BEGIN");
       await pool.query(
-        `INSERT INTO lessons (id, title, chapter, description, type, youtube_url, youtube_id, pptx_file_name, pptx_file_data, slides, slide_count, has_source, duration_seconds, attendance_points, penalty_points, default_timeout_seconds, target_class, available_from, available_until, published, created_by, created_at, updated_at)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23)`,
+        `INSERT INTO lessons (id, title, chapter, description, type, youtube_url, youtube_id, pptx_file_name, pptx_file_data, slides, slide_count, has_source, duration_seconds, attendance_points, penalty_points, default_timeout_seconds, max_attempts, target_class, available_from, available_until, published, created_by, created_at, updated_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24)`,
         [
           lesson.id,
           lesson.title,
@@ -1562,6 +1577,7 @@ export const db = {
           lesson.attendancePoints,
           lesson.penaltyPoints,
           lesson.defaultTimeoutSeconds,
+          Math.max(1, Math.min(99, Math.floor(Number(lesson.maxAttempts || 1)))),
           lesson.targetClass || "all",
           lesson.availableFrom || null,
           lesson.availableUntil || null,
@@ -1617,8 +1633,8 @@ export const db = {
              pptx_file_name=$6, pptx_file_data=COALESCE($7, pptx_file_data), slides=$8,
              slide_count=$9, has_source=(has_source OR $7 IS NOT NULL), duration_seconds=$10,
              attendance_points=$11, penalty_points=$12, default_timeout_seconds=$13,
-             target_class=$14, available_from=$15, available_until=$16, published=$17, updated_at=$18
-         WHERE id=$19`,
+             max_attempts=$14, target_class=$15, available_from=$16, available_until=$17, published=$18, updated_at=$19
+         WHERE id=$20`,
         [
           lesson.title,
           lesson.chapter,
@@ -1633,6 +1649,7 @@ export const db = {
           lesson.attendancePoints,
           lesson.penaltyPoints,
           lesson.defaultTimeoutSeconds,
+          Math.max(1, Math.min(99, Math.floor(Number(lesson.maxAttempts || 1)))),
           lesson.targetClass || "all",
           lesson.availableFrom || null,
           lesson.availableUntil || null,
@@ -1800,8 +1817,8 @@ export const db = {
       );
 
       await pool.query(
-        `INSERT INTO lesson_progress (id, student_id, lesson_id, watched_seconds, viewed_slides, completed_content, completed_quiz, attendance_score, max_score, correct_count, wrong_count, missed_count, total_penalty, status, updated_at)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
+        `INSERT INTO lesson_progress (id, student_id, lesson_id, watched_seconds, viewed_slides, completed_content, completed_quiz, attendance_score, max_score, correct_count, wrong_count, missed_count, total_penalty, attempt_number, attempt_history, status, updated_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
          ON CONFLICT (student_id, lesson_id)
          DO UPDATE SET completed_quiz = EXCLUDED.completed_quiz,
                        attendance_score = EXCLUDED.attendance_score,
@@ -1810,6 +1827,8 @@ export const db = {
                        wrong_count = EXCLUDED.wrong_count,
                        missed_count = EXCLUDED.missed_count,
                        total_penalty = EXCLUDED.total_penalty,
+                       attempt_number = EXCLUDED.attempt_number,
+                       attempt_history = EXCLUDED.attempt_history,
                        status = EXCLUDED.status,
                        updated_at = EXCLUDED.updated_at`,
         [
@@ -1826,6 +1845,8 @@ export const db = {
           calc.wrongCount,
           calc.missedCount,
           calc.totalPenalty,
+          calc.attemptNumber || 1,
+          JSON.stringify(calc.attemptHistory || []),
           calc.status,
           calc.updatedAt,
         ]
@@ -1895,8 +1916,9 @@ export const db = {
       const watchedSeconds = Math.max(existing?.watchedSeconds || 0, patch.watchedSeconds || 0);
       const completedContent = Boolean(existing?.completedContent || patch.completedContent);
       const completedQuiz = existing?.completedQuiz || false;
+      const hadCompletedBefore = (existing?.attemptHistory?.length || 0) > 0;
       const status: LessonProgress["status"] =
-        completedQuiz && (completedContent || lesson?.type === "youtube")
+        hadCompletedBefore || (completedQuiz && (completedContent || lesson?.type === "youtube"))
           ? "completed"
           : "in_progress";
 
@@ -1914,6 +1936,8 @@ export const db = {
         wrongCount: existing?.wrongCount || 0,
         missedCount: existing?.missedCount || 0,
         totalPenalty: existing?.totalPenalty || 0,
+        attemptNumber: existing?.attemptNumber || 1,
+        attemptHistory: existing?.attemptHistory || [],
         status,
         updatedAt: now,
       };
@@ -1959,8 +1983,9 @@ export const db = {
       const watchedSeconds = Math.max(existing?.watchedSeconds || 0, patch.watchedSeconds || 0);
       const completedContent = Boolean(existing?.completedContent || patch.completedContent);
       const completedQuiz = existing?.completedQuiz || false;
+      const hadCompletedBefore = (existing?.attemptHistory?.length || 0) > 0;
       const status: LessonProgress["status"] =
-        completedQuiz && (completedContent || lesson?.type === "youtube")
+        hadCompletedBefore || (completedQuiz && (completedContent || lesson?.type === "youtube"))
           ? "completed"
           : "in_progress";
 
@@ -1978,12 +2003,145 @@ export const db = {
         wrongCount: existing?.wrongCount || 0,
         missedCount: existing?.missedCount || 0,
         totalPenalty: existing?.totalPenalty || 0,
+        attemptNumber: existing?.attemptNumber || 1,
+        attemptHistory: existing?.attemptHistory || [],
         status,
         updatedAt: now,
       };
       if (idx >= 0) store.progress[idx] = next;
       else store.progress.push(next);
       return next;
+    });
+  },
+
+  /**
+   * Starts a fresh retry attempt for a video/lesson while preserving the student's
+   * highest historical score in `attemptHistory` and `lesson_progress`!
+   */
+  async startLessonRetry(studentId: string, lessonId: string): Promise<LessonProgress> {
+    const lesson = await this.getLessonMetaById(lessonId);
+    if (!lesson) throw new Error("Không tìm thấy bài giảng.");
+    const maxAttempts = Math.max(1, Math.min(99, lesson.maxAttempts || 1));
+    const existing = await this.getStudentLessonProgress(studentId, lessonId);
+    if (!existing || !existing.completedQuiz) {
+      throw new Error("Bạn cần hoàn thành lượt học hiện tại trước khi bắt đầu lượt xem & làm lại mới.");
+    }
+    const currentAttempt = Math.max(1, existing.attemptNumber || 1);
+    if (currentAttempt >= maxAttempts) {
+      throw new Error(`Bạn đã sử dụng hết ${maxAttempts}/${maxAttempts} lượt học cho bài giảng này.`);
+    }
+
+    const now = new Date().toISOString();
+    const existingAttempts = await this.listStudentAttempts(studentId, lessonId);
+    const history: LessonAttemptSummary[] = [...(existing.attemptHistory || [])];
+
+    // Ensure the just-finished attempt is snapshotted in history before clearing per-question attempts
+    if (!history.some((h) => h.attemptNumber === currentAttempt)) {
+      let rawScore = 0;
+      let correctCount = 0;
+      let wrongCount = 0;
+      let missedCount = 0;
+      let totalPenalty = 0;
+      for (const a of existingAttempts) {
+        rawScore += a.scoreDelta;
+        if (a.status === "answered_correct") correctCount += 1;
+        else if (a.status === "answered_wrong") wrongCount += 1;
+        else {
+          missedCount += 1;
+          totalPenalty += Math.abs(a.scoreDelta);
+        }
+      }
+      history.push({
+        attemptNumber: currentAttempt,
+        attendanceScore: Math.max(0, Math.round(rawScore * 100) / 100),
+        correctCount,
+        wrongCount,
+        missedCount,
+        totalPenalty: Math.round(totalPenalty * 100) / 100,
+        completedAt: existing.updatedAt || now,
+      });
+    }
+
+    const best = pickBestAttemptSummary(history) || {
+      attendanceScore: existing.attendanceScore,
+      correctCount: existing.correctCount,
+      wrongCount: existing.wrongCount,
+      missedCount: existing.missedCount,
+      totalPenalty: existing.totalPenalty,
+    };
+
+    const nextAttemptNum = currentAttempt + 1;
+    const nextProgress: LessonProgress = {
+      ...existing,
+      watchedSeconds: 0,
+      completedQuiz: false,
+      attendanceScore: best.attendanceScore,
+      correctCount: best.correctCount,
+      wrongCount: best.wrongCount,
+      missedCount: best.missedCount,
+      totalPenalty: best.totalPenalty,
+      attemptNumber: nextAttemptNum,
+      attemptHistory: history,
+      status: "completed", // Prior completed attempt remains officially completed with highest score!
+      updatedAt: now,
+    };
+
+    if (USE_POSTGRES) {
+      await ensurePgSchema();
+      const client = await getPgPool().connect();
+      try {
+        await client.query("BEGIN");
+        await client.query("DELETE FROM attempts WHERE student_id = $1 AND lesson_id = $2", [
+          studentId,
+          lessonId,
+        ]);
+        await client.query(
+          `UPDATE lesson_progress
+           SET watched_seconds = 0,
+               completed_quiz = FALSE,
+               attendance_score = $1,
+               correct_count = $2,
+               wrong_count = $3,
+               missed_count = $4,
+               total_penalty = $5,
+               attempt_number = $6,
+               attempt_history = $7,
+               status = 'completed',
+               updated_at = $8
+           WHERE student_id = $9 AND lesson_id = $10`,
+          [
+            nextProgress.attendanceScore,
+            nextProgress.correctCount,
+            nextProgress.wrongCount,
+            nextProgress.missedCount,
+            nextProgress.totalPenalty,
+            nextProgress.attemptNumber,
+            JSON.stringify(nextProgress.attemptHistory),
+            nextProgress.updatedAt,
+            studentId,
+            lessonId,
+          ]
+        );
+        await client.query("COMMIT");
+        return nextProgress;
+      } catch (e) {
+        await client.query("ROLLBACK").catch(() => {});
+        throw e;
+      } finally {
+        client.release();
+      }
+    }
+
+    return withLocalWrite((store) => {
+      store.attempts = store.attempts.filter(
+        (a) => !(a.studentId === studentId && a.lessonId === lessonId)
+      );
+      const pIdx = store.progress.findIndex(
+        (p) => p.studentId === studentId && p.lessonId === lessonId
+      );
+      if (pIdx >= 0) store.progress[pIdx] = nextProgress;
+      else store.progress.push(nextProgress);
+      return nextProgress;
     });
   },
 
@@ -2605,6 +2763,25 @@ export const db = {
   },
 };
 
+function pickBestAttemptSummary(
+  entries: Array<{
+    attendanceScore: number;
+    correctCount: number;
+    wrongCount: number;
+    missedCount: number;
+    totalPenalty: number;
+  }>
+) {
+  if (entries.length === 0) return null;
+  return entries.reduce((best, cur) => {
+    if (cur.attendanceScore > best.attendanceScore) return cur;
+    if (cur.attendanceScore < best.attendanceScore) return best;
+    if (cur.totalPenalty < best.totalPenalty) return cur;
+    if (cur.totalPenalty > best.totalPenalty) return best;
+    return cur.correctCount > best.correctCount ? cur : best;
+  });
+}
+
 function computeProgressMetrics(
   studentId: string,
   lessonId: string,
@@ -2629,10 +2806,42 @@ function computeProgressMetrics(
     }
   }
 
-  // Round cleanly to 2 decimals; allow negative penalties to visibly deduct score, floored at 0 for lesson score while tracking totalPenalty clearly
-  const attendanceScore = Math.max(0, Math.round(rawScore * 100) / 100);
+  const now = new Date().toISOString();
+  const currentAttemptNum = Math.max(1, existing?.attemptNumber || 1);
+  const currentScore = Math.max(0, Math.round(rawScore * 100) / 100);
+  const currentPenalty = Math.round(totalPenalty * 100) / 100;
   const completedQuiz = totalQuestions > 0 && attempts.length >= totalQuestions;
-  const status: LessonProgress["status"] = completedQuiz ? "completed" : "in_progress";
+
+  const history: LessonAttemptSummary[] = [...(existing?.attemptHistory || [])];
+  if (completedQuiz) {
+    const summary: LessonAttemptSummary = {
+      attemptNumber: currentAttemptNum,
+      attendanceScore: currentScore,
+      correctCount,
+      wrongCount,
+      missedCount,
+      totalPenalty: currentPenalty,
+      completedAt: now,
+    };
+    const hIdx = history.findIndex((h) => h.attemptNumber === currentAttemptNum);
+    if (hIdx >= 0) history[hIdx] = summary;
+    else history.push(summary);
+  }
+
+  // HIGHEST SCORE POLICY: Always record the highest score achieved across completed history + current attempt!
+  const candidates = [
+    ...history,
+    {
+      attendanceScore: currentScore,
+      correctCount,
+      wrongCount,
+      missedCount,
+      totalPenalty: currentPenalty,
+    },
+  ];
+  const best = pickBestAttemptSummary(candidates)!;
+  const status: LessonProgress["status"] =
+    completedQuiz || history.length > 0 ? "completed" : "in_progress";
 
   return {
     id: existing?.id || generateId("prg"),
@@ -2642,13 +2851,15 @@ function computeProgressMetrics(
     viewedSlides: existing?.viewedSlides || [],
     completedContent: existing?.completedContent || completedQuiz,
     completedQuiz,
-    attendanceScore,
+    attendanceScore: best.attendanceScore,
     maxScore: Math.round(maxScore * 100) / 100,
-    correctCount,
-    wrongCount,
-    missedCount,
-    totalPenalty: Math.round(totalPenalty * 100) / 100,
+    correctCount: best.correctCount,
+    wrongCount: best.wrongCount,
+    missedCount: best.missedCount,
+    totalPenalty: best.totalPenalty,
+    attemptNumber: currentAttemptNum,
+    attemptHistory: history,
     status,
-    updatedAt: new Date().toISOString(),
+    updatedAt: now,
   };
 }

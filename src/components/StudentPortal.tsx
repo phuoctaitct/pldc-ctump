@@ -748,6 +748,11 @@ export function StudentPortal({
                                   <Clock className="h-3.5 w-3.5 text-[#C8102E]" />
                                   {lesson.defaultTimeoutSeconds}s / câu
                                 </span>
+                                {lesson.type === "youtube" && (lesson.maxAttempts || 1) > 1 && (
+                                  <span className="inline-flex items-center gap-1 rounded-lg bg-emerald-50 px-2.5 py-1 font-bold text-emerald-800">
+                                    Lượt {lesson.myProgress?.attemptNumber || 1}/{lesson.maxAttempts} · Lấy điểm cao nhất
+                                  </span>
+                                )}
                                 {lesson.type === "pptx" && (
                                   <span className="rounded-lg bg-slate-100 px-2.5 py-1 font-semibold">
                                     {lesson.slideCount ? lesson.slideCount+" slides" : "PowerPoint"}

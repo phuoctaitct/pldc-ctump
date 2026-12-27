@@ -129,9 +129,11 @@ export function LecturerPortal({
   const [unstudiedInitialLessonId, setUnstudiedInitialLessonId] = useState<string>("");
   const [editingScheduleLesson, setEditingScheduleLesson] = useState<{
     id: string;
+    type: "youtube" | "pptx";
     title: string;
     chapter: string;
     targetClass: string;
+    maxAttempts: number;
     availableFrom: string;
     availableUntil: string;
   } | null>(null);
@@ -153,6 +155,7 @@ export function LecturerPortal({
   const [formAttendancePoints, setFormAttendancePoints] = useState(10);
   const [formPenaltyPoints, setFormPenaltyPoints] = useState(2);
   const [formDefaultTimeout, setFormDefaultTimeout] = useState(8);
+  const [formMaxAttempts, setFormMaxAttempts] = useState(2);
   const [formTargetClass, setFormTargetClass] = useState("all");
   const [formAvailableFrom, setFormAvailableFrom] = useState("");
   const [formAvailableUntil, setFormAvailableUntil] = useState("");
@@ -464,6 +467,7 @@ export function LecturerPortal({
         fd.set("attendancePoints", String(formAttendancePoints));
         fd.set("penaltyPoints", String(formPenaltyPoints));
         fd.set("defaultTimeoutSeconds", String(formDefaultTimeout));
+        fd.set("maxAttempts", String(Math.max(1, Math.min(99, Math.floor(formMaxAttempts || 1)))));
         fd.set("targetClass", formTargetClass);
         if (formAvailableFrom) fd.set("availableFrom", new Date(formAvailableFrom).toISOString());
         if (formAvailableUntil) fd.set("availableUntil", new Date(formAvailableUntil).toISOString());
@@ -528,6 +532,7 @@ export function LecturerPortal({
             attendancePoints: formAttendancePoints,
             penaltyPoints: formPenaltyPoints,
             defaultTimeoutSeconds: formDefaultTimeout,
+            maxAttempts: Math.max(1, Math.min(99, Math.floor(formMaxAttempts || 1))),
             targetClass: formTargetClass,
             availableFrom: formAvailableFrom ? new Date(formAvailableFrom).toISOString() : null,
             availableUntil: formAvailableUntil ? new Date(formAvailableUntil).toISOString() : null,
@@ -595,6 +600,7 @@ export function LecturerPortal({
           title: editingScheduleLesson.title,
           chapter: editingScheduleLesson.chapter,
           targetClass: editingScheduleLesson.targetClass,
+          maxAttempts: Math.max(1, Math.min(99, Math.floor(editingScheduleLesson.maxAttempts || 1))),
           availableFrom: editingScheduleLesson.availableFrom
             ? new Date(editingScheduleLesson.availableFrom).toISOString()
             : null,
@@ -1311,6 +1317,13 @@ export function LecturerPortal({
                             <span className="rounded-lg bg-red-50 px-2.5 py-1 text-[#C8102E]">
                               Trừ -{l.penaltyPoints}đ nếu bỏ lỡ
                             </span>
+                            {l.type === "youtube" && (
+                              <span className="rounded-lg bg-emerald-50 px-2.5 py-1 font-bold text-emerald-800">
+                                {(l.maxAttempts || 1) > 1
+                                  ? `Cho xem & làm lại: ${l.maxAttempts} lượt (Điểm cao nhất)`
+                                  : "Làm bài: 1 lượt"}
+                              </span>
+                            )}
                             {l.type === "pptx" && (
                               <span className="rounded-lg bg-slate-100 px-2.5 py-1">
                                 {l.slideCount ? l.slideCount+" slides" : "PowerPoint"}
@@ -1353,9 +1366,11 @@ export function LecturerPortal({
                                   setScheduleErr(null);
                                   setEditingScheduleLesson({
                                     id: l.id,
+                                    type: l.type,
                                     title: l.title,
                                     chapter: l.chapter,
                                     targetClass: l.targetClass || "all",
+                                    maxAttempts: Math.max(1, l.maxAttempts || 1),
                                     availableFrom: toDatetimeLocalInput(l.availableFrom),
                                     availableUntil: toDatetimeLocalInput(l.availableUntil),
                                   });
@@ -1363,7 +1378,7 @@ export function LecturerPortal({
                                 className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-bold text-[#004389] hover:bg-blue-50"
                               >
                                 <Pencil className="h-3.5 w-3.5" />
-                                Sửa bài / Thời hạn
+                                Sửa bài / Số lần &amp; Thời hạn
                               </button>
                               {l.type==="pptx"&&<button type="button" className="rounded-lg bg-blue-800 px-3 py-1 text-xs font-bold text-white" onClick={()=>setSlidePreview(l.id)}>Xem trước slide</button>}
                               <button
@@ -1507,6 +1522,50 @@ export function LecturerPortal({
                           </option>
                         ))}
                       </select>
+                    </div>
+
+                    <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 p-3">
+                      <label className="mb-1 block text-xs font-extrabold text-emerald-900">
+                        Số lần xem &amp; làm lại tối đa (Điểm số lấy cao nhất)
+                      </label>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <input
+                          type="number"
+                          min={1}
+                          max={99}
+                          value={editingScheduleLesson.maxAttempts}
+                          onChange={(e) =>
+                            setEditingScheduleLesson({
+                              ...editingScheduleLesson,
+                              maxAttempts: Math.max(1, Math.min(99, Number(e.target.value) || 1)),
+                            })
+                          }
+                          className="w-24 rounded-lg border border-emerald-300 bg-white px-2.5 py-1.5 text-center font-mono text-sm font-extrabold text-[#004389]"
+                        />
+                        {[1, 2, 3, 5, 10].map((n) => (
+                          <button
+                            key={n}
+                            type="button"
+                            onClick={() =>
+                              setEditingScheduleLesson({
+                                ...editingScheduleLesson,
+                                maxAttempts: n,
+                              })
+                            }
+                            className={`rounded-lg px-2.5 py-1 text-xs font-bold transition ${
+                              editingScheduleLesson.maxAttempts === n
+                                ? "bg-[#004389] text-white shadow-sm"
+                                : "bg-white text-slate-600 ring-1 ring-slate-200 hover:bg-blue-50"
+                            }`}
+                          >
+                            {n} lần
+                          </button>
+                        ))}
+                      </div>
+                      <p className="mt-1.5 text-[11px] text-emerald-800">
+                        Nhập 1, 2 hoặc bất kỳ số lượt nào (1–99). Nếu làm sai sinh viên có thể xem
+                        lại video từ đầu và làm lại; hệ thống luôn ghi nhận <strong>điểm cao nhất</strong>.
+                      </p>
                     </div>
 
                     {scheduleErr && (
@@ -1731,7 +1790,7 @@ export function LecturerPortal({
                   </div>
                 )}
 
-                <div className="grid grid-cols-3 gap-3 md:col-span-2">
+                <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4 md:col-span-2">
                   <div>
                     <label className="mb-1 block text-xs font-bold text-slate-600">
                       Tổng điểm chuyên cần
@@ -1778,6 +1837,37 @@ export function LecturerPortal({
                       }}
                       className="input-field"
                     />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-bold text-emerald-800">
+                      Số lần xem &amp; làm lại (Điểm cao nhất)
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={99}
+                      value={formMaxAttempts}
+                      onChange={(e) =>
+                        setFormMaxAttempts(Math.max(1, Math.min(99, Number(e.target.value) || 1)))
+                      }
+                      className="input-field border-emerald-300 font-bold text-[#004389]"
+                    />
+                    <div className="mt-1 flex flex-wrap gap-1">
+                      {[1, 2, 3, 5].map((n) => (
+                        <button
+                          key={n}
+                          type="button"
+                          onClick={() => setFormMaxAttempts(n)}
+                          className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                            formMaxAttempts === n
+                              ? "bg-[#004389] text-white"
+                              : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                          }`}
+                        >
+                          {n} lần
+                        </button>
+                      ))}
+                    </div>
                   </div>
                 </div>
               </div>

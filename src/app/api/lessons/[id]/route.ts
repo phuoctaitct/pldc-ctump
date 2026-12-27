@@ -278,6 +278,10 @@ export async function PUT(
         body.defaultTimeoutSeconds !== undefined
           ? Math.max(5, Math.min(60, Number(body.defaultTimeoutSeconds)))
           : existing.defaultTimeoutSeconds,
+      maxAttempts:
+        body.maxAttempts !== undefined
+          ? Math.max(1, Math.min(99, Math.floor(Number(body.maxAttempts) || 1)))
+          : existing.maxAttempts ?? 1,
       targetClass:
         body.targetClass !== undefined
           ? String(body.targetClass || "all").trim() || "all"
