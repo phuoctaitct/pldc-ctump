@@ -40,6 +40,7 @@ import {
 } from "lucide-react";
 import { BrandHeader } from "./BrandHeader";
 import { DropdownMenuBar, type DropdownGroup } from "./DropdownMenuBar";
+import {TeacherSlides} from "./PptxLessonViewer";
 import LawRoom from "./LawRoom";
 import { ClassroomGameLecturer } from "./ClassroomGameLecturer";
 import { ExamLecturerManager } from "./ExamLecturerManager";
@@ -104,6 +105,7 @@ export function LecturerPortal({
   onUserUpdated,
   onLogout,
 }: LecturerPortalProps) {
+  const [slidePreview,setSlidePreview]=useState<string|null>(null)
   const [activeView, setActiveView] = useState<LecturerView>("lessons_list");
 
   // Lessons data & filters
@@ -1108,6 +1110,7 @@ export function LecturerPortal({
       />
 
       <main className="mx-auto max-w-7xl px-4 py-6 sm:py-8">
+        {slidePreview&&<TeacherSlides id={slidePreview} close={()=>setSlidePreview(null)}/>} 
         {/* KPI Overview Ribbon */}
         <section className="mb-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
           <div className="card-surface flex items-center justify-between p-4">
@@ -1359,6 +1362,7 @@ export function LecturerPortal({
                                 <Pencil className="h-3.5 w-3.5" />
                                 Sửa bài / Thời hạn
                               </button>
+                              {l.type==="pptx"&&<button type="button" className="rounded-lg bg-blue-800 px-3 py-1 text-xs font-bold text-white" onClick={()=>setSlidePreview(l.id)}>Xem trước slide</button>}
                               <button
                                 type="button"
                                 onClick={() => {

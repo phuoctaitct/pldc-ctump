@@ -1005,3 +1005,33 @@ export function PptxLessonViewer({
     </div>
   );
 }
+
+export function TeacherSlides({id,close}:{id:string;close:()=>void}){
+ const [deck,setDeck]=useState<Lesson|null>(null)
+ const [i,jump]=useState(0)
+ const [error,setError]=useState('')
+ const [width,resize]=useState(0)
+ const ref=useRef<HTMLDivElement>(null)
+ useEffect(()=>{
+ const ctrl=new AbortController()
+ fetch('/api/lessons/'+encodeURIComponent(id),{signal:ctrl.signal,cache:'no-store'}).then(r=>r.json()).then(data=>{
+ if(!data.lesson?.slides?.length)throw Error(data.error||'Không có slide để xem.')
+ setDeck(data.lesson)
+ }).catch(e=>{if(!ctrl.signal.aborted)setError(e.message)})
+ const observer=new ResizeObserver(entries=>resize(entries[0].contentRect.width))
+ if(ref.current)observer.observe(ref.current)
+ return ()=>{ctrl.abort();observer.disconnect()}
+ },[id])
+ const s=deck?.slides[i],a=s?.layout,w=a?.widthPt||960,h=a?.heightPt||540,bg=a?.background||'white'
+ return <div className="fixed inset-0 z-[5000] bg-slate-950 overflow-auto p-3" role="dialog" aria-modal="true" aria-label="Xem trước slide">
+ <div className="flex flex-wrap items-center justify-center gap-4 text-white pb-3 text-sm">
+ <button className="rounded-lg bg-blue-800 px-3 py-2 disabled:opacity-50" disabled={!i} onClick={()=>jump(i-1)}>Trang trước</button>
+ {deck&&<label>Slide <input className="w-16 text-slate-900 rounded p-1" aria-label="Số slide" type="number" value={i+1} min={1} max={deck.slides.length} onChange={e=>jump(Math.max(0,Math.min(deck.slides.length-1,Math.floor(Number(e.target.value)||1)-1)))}/> / {deck.slides.length}</label>}
+ <button className="rounded-lg bg-blue-800 px-3 py-2 disabled:opacity-50" disabled={!deck||i+1>=deck.slides.length} onClick={()=>jump(i+1)}>Trang sau</button>
+ <button onClick={close} className="rounded-lg border px-3 py-2">Đóng xem trước</button></div>
+ <div ref={ref} className="mx-auto overflow-hidden" style={{maxWidth:'calc((100dvh - 90px) * '+w/h+')',aspectRatio:w+'/'+h}}>
+ {deck&&s?<div style={{width:w,height:h,transform:'scale('+width/w+')',transformOrigin:'top left',position:'relative',overflow:'hidden',fontFamily:'Calibri, Arial, sans-serif',background:a?.backgroundImage?'url('+a.backgroundImage+') center/cover':bg}}>
+ {a?.elements.length?a.elements.map((el,k)=><SlideCanvasElement key={i+'-'+k} el={el}/>):<MasterSlideFallback slide={s} chapter={deck.chapter} slideNumber={i+1} totalSlides={deck.slides.length}/>}
+ </div>:<p className="text-white text-center">{error||'Đang đọc bản trình chiếu…'}</p>}
+ </div></div>
+}
