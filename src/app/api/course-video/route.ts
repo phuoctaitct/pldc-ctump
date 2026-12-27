@@ -1,5 +1,10 @@
 import {db,getPgPool,isAllowedForClass,getLessonScheduleStatus} from '@/lib/db'
 import {getSessionFromCookies,sealLecture,readLecture} from '@/lib/security'
+const partsCache=new Map<string,Buffer>()
+function ceiling(){
+ const host=new URL(process.env.DATABASE_URL!).hostname
+ return host.endsWith('.neon.tech')?800:455
+}
 const step=2*1024*1024
 const problem=(error:string,status=400)=>Response.json({error},{status})
 let init:Promise<unknown>|undefined
@@ -30,7 +35,8 @@ export async function POST(req:Request){
  await p.query('SELECT pg_advisory_xact_lock(391776)')
  if(i===0){
  const existing=await p.query('SELECT 1 FROM pldc_movies WHERE lesson=$1',[id])
- if(!existing.rowCount&&Number((await p.query('SELECT pg_database_size(current_database()) AS n')).rows[0].n)+size>455*1024*1024)return problem('Cần kiểm tra dung lượng cơ sở dữ liệu trước khi lưu thêm video.',507)
+ const used=Number((await p.query('SELECT pg_database_size(current_database()) AS n')).rows[0].n)
+ if(!existing.rowCount&&used+size>ceiling()*1024*1024)return problem('Đang dùng '+Math.ceil(used/1048576)+' MiB. Ngưỡng dự phòng của ứng dụng '+ceiling()+' MiB. Chưa lưu tệp.',507)
  await p.query('INSERT INTO pldc_movies(lesson,tag,size) VALUES($1,$2,$3) ON CONFLICT DO NOTHING',[id,tag,size])
  }
  const row=(await p.query('SELECT * FROM pldc_movies WHERE lesson=$1 FOR UPDATE',[id])).rows[0]
@@ -51,13 +57,20 @@ export async function GET(req:Request){
  const row=(await pool.query('SELECT * FROM pldc_movies WHERE lesson=$1',[id])).rows[0]
  if(url.searchParams.has('info')){
  const parts=teacher?(await pool.query('SELECT idx FROM pldc_movie_parts WHERE lesson=$1',[id])).rows.map(x=>x.idx):[]
- return Response.json({ready:!!row?.ready,parts,tag:teacher?row?.tag:undefined},{headers:{'Cache-Control':'private,no-store'}})
+ return Response.json({used:teacher?Math.ceil(Number((await pool.query("SELECT pg_database_size(current_database()) AS n")).rows[0].n)/1048576):undefined,ceiling:teacher?ceiling():undefined,ready:!!row?.ready,parts,tag:teacher?row?.tag:undefined},{headers:{'Cache-Control':'private,no-store'}})
  }
  if(!row?.ready)return problem('Chưa có video.',404)
  const size=Number(row.size),range=req.headers.get('range'),match=range?.match(/^bytes=(\d+)-(\d*)$/)
  const start=match?Number(match[1]):0,idx=Math.floor(start/step),end=Math.min(match?.[2]?Number(match[2]):size-1,size-1,(idx+1)*step-1)
  if(start>end||!Number.isSafeInteger(start)||range&&!match)return new Response(null,{status:416,headers:{'Content-Range':'bytes */'+size}})
- const data=(await pool.query('SELECT data FROM pldc_movie_parts WHERE lesson=$1 AND idx=$2',[id,idx])).rows[0].data
+ const cacheKey=id+':'+row.tag+':'+idx
+ let data=partsCache.get(cacheKey)
+ if(!data){
+ const record=(await pool.query('SELECT data FROM pldc_movie_parts WHERE lesson=$1 AND idx=$2',[id,idx])).rows[0].data as Buffer
+ data=record
+ if(partsCache.size>=64)partsCache.delete(partsCache.keys().next().value!)
+ partsCache.set(cacheKey,record)
+ }
  const chunk=readLecture(data,id+":"+idx).subarray(start%step,end%step+1)
  return new Response(new Uint8Array(chunk),{status:206,headers:{'Content-Range':'bytes '+start+'-'+end+'/'+size,'Content-Length':String(chunk.length),'Content-Type':'video/mp4','Accept-Ranges':'bytes','Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff'}})
 }

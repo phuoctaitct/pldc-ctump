@@ -7,9 +7,9 @@ async function info(id:string){
  return r.json()
 }
 export function CourseVideo({id}:{id:string}){
- const [ready,set]=useState(false)
- useEffect(()=>{if(/^pldc-pptx-2-[23]$/.test(id))void info(id).then(x=>set(x.ready)).catch(()=>{})},[id])
- return ready?<details className="p-4 mb-4 bg-blue-50 rounded-xl"><summary className="cursor-pointer font-bold text-blue-900">Xem video bài giảng</summary><video className="w-full max-h-[65vh] bg-black mt-3" playsInline controls preload="none" src={path(id)}/></details>:null
+ const [ready,set]=useState(false),[stats,describe]=useState('')
+ useEffect(()=>{if(/^pldc-pptx-2-[23]$/.test(id))void info(id).then(x=>{set(x.ready);if(x.used)describe('Cơ sở dữ liệu '+x.used+' MiB · Ngưỡng dự phòng '+x.ceiling+' MiB')}).catch(()=>{})},[id])
+ return <>{stats&&<small>{stats}</small>}{ready?<details className="p-4 mb-4 bg-blue-50 rounded-xl"><summary className="cursor-pointer font-bold text-blue-900">Xem video bài giảng</summary><video className="w-full max-h-[65vh] bg-black mt-3" playsInline controls preload="none" src={path(id)}/></details>:null}</>
 }
 export function VideoImport(){
  const [show,toggle]=useState(false),[busy,working]=useState(false),[msg,set]=useState<Record<string,string>>({})

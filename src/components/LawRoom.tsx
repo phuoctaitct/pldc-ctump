@@ -25,15 +25,17 @@ function Countdown({left}:{left:number}){
 type Screen={index:number;total:number;seats:number;answers:number;left:number;prompt?:string;options?:string[];results?:{key:number;counts:number[];why:string}}
 function Board({room}:{room:Room}){
  const [data,update]=useState<Screen>(),[err,error]=useState(''),[busy,set]=useState(false)
- const seq=useRef(0)
+ const seq=useRef(0),changing=useRef(false)
  async function sync(action='screen'){
+ if(changing.current)return
+ if(action!=='screen')changing.current=true
  const ticket=++seq.current
  try{
  if(action!=='screen'){set(true);await call(action,{id:room.id,index:data?.index})}
  const fresh=await call('screen',{id:room.id})
  if(ticket===seq.current){update(fresh);error('')}
  }catch(e){error(e instanceof Error?e.message:'Mất kết nối')}
- finally{if(action!=='screen')set(false)}
+ finally{if(action!=='screen'){changing.current=false;set(false)}}
  }
  useEffect(()=>{void sync();const timer=setInterval(()=>{if(!document.hidden)void sync()},3500);return()=>clearInterval(timer)},[room.id])
  return <section className="w-full bg-slate-950 text-white rounded-2xl p-5 space-y-4">
@@ -67,7 +69,7 @@ export default function LawRoom({classes,refresh}:{classes?:string[],refresh:()=
  try{
  const fresh=await call('pulse',{pin,id:play.id})
  if(!stopped&&!lock.current)setPlay(prev=>prev?.id===fresh.id&&prev&&prev.index<=fresh.index&&!(prev.index===fresh.index&&prev.selected!==undefined&&fresh.selected===undefined)?fresh:prev)
- }catch(e){if(!stopped&&e instanceof Error&&e.message==='Phòng đã kết thúc.'){setPlay(null);setError(e.message);void load().catch(()=>{})}}
+ }catch(e){if(!stopped&&e instanceof Error&&e.message==='Phòng đã kết thúc.'){setPlay(null);setReady(false);setError(e.message);void load().catch(()=>{})}}
  finally{waiting=false}
  },4000)
  return()=>{stopped=true;clearInterval(timer)}
