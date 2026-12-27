@@ -25,6 +25,7 @@ export interface ClassGroupConfig {
   className: string;
   groupCount: number;
   locked: boolean;
+  memberClasses?: string[];
   updatedAt: string;
 }
 
@@ -32,6 +33,7 @@ export interface ClassGroupMember {
   id: string;
   fullName: string;
   studentCode: string;
+  className?: string;
   email?: string;
   isGroupLeader: boolean;
   leaderNomineeId?: string | null;

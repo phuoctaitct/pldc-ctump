@@ -20,21 +20,33 @@ interface UnassignedStudent {
   id: string;
   fullName: string;
   studentCode: string;
+  className?: string;
   email: string;
+}
+
+interface CohortOption {
+  name: string;
+  label: string;
+  memberClasses: string[];
+  studentCount: number;
 }
 
 interface GroupApiPayload {
   className: string;
+  memberClasses?: string[];
   groupCount: number;
   locked: boolean;
   totalStudents: number;
   assignedCount: number;
+  myClassName?: string;
   myGroupNumber?: number | null;
   myIsGroupLeader?: boolean;
   myLeaderNomineeId?: string | null;
   groups: ClassGroupSummary[];
   unassigned?: UnassignedStudent[];
   classes?: string[];
+  cohortOptions?: CohortOption[];
+  rawClasses?: string[];
 }
 
 interface StudentGroupPanelProps {
@@ -62,7 +74,7 @@ export function StudentGroupPanel({
   onGroupUpdated,
 }: StudentGroupPanelProps) {
   const [selectedClass, setSelectedClass] = useState<string>(
-    role === "student" ? currentUser.className : classes[0] || "KTYS K50"
+    role === "student" ? currentUser.className : ""
   );
   const [data, setData] = useState<GroupApiPayload | null>(null);
   const [loading, setLoading] = useState(true);
@@ -70,6 +82,9 @@ export function StudentGroupPanel({
   const [notice, setNotice] = useState<{ type: "ok" | "err"; text: string } | null>(null);
   const [unassignedSearch, setUnassignedSearch] = useState("");
   const [draftGroupCount, setDraftGroupCount] = useState(6);
+  const [showMergeEditor, setShowMergeEditor] = useState(false);
+  const [mergeCohortName, setMergeCohortName] = useState("245311A");
+  const [mergeSelectedSubs, setMergeSelectedSubs] = useState<string[]>([]);
 
   const loadGroups = useCallback(
     async (cls?: string) => {
@@ -182,15 +197,27 @@ export function StudentGroupPanel({
       (s) =>
         s.fullName.toLowerCase().includes(q) ||
         s.studentCode.toLowerCase().includes(q) ||
+        (s.className || "").toLowerCase().includes(q) ||
         s.email.toLowerCase().includes(q)
     );
   }, [data?.unassigned, unassignedSearch]);
 
-  const availableClasses = useMemo(() => {
+  const cohortOptions = useMemo<CohortOption[]>(() => {
+    if (data?.cohortOptions && data.cohortOptions.length > 0) {
+      return data.cohortOptions;
+    }
+    return classes
+      .filter((c) => c && c !== "all")
+      .map((c) => ({ name: c, label: c, memberClasses: [c], studentCount: 0 }));
+  }, [data?.cohortOptions, classes]);
+
+  const rawClassList = useMemo(() => {
     return Array.from(
-      new Set([...(classes || []), ...(data?.classes || [])].filter((c) => c && c !== "all"))
+      new Set([...(data?.rawClasses || []), ...classes].filter((c) => c && c !== "all"))
     ).sort((a, b) => a.localeCompare(b, "vi"));
-  }, [classes, data?.classes]);
+  }, [data?.rawClasses, classes]);
+
+  const isMergedCohort = Boolean(data?.memberClasses && data.memberClasses.length > 1);
 
   return (
     <div className="space-y-5">
@@ -202,8 +229,17 @@ export function StudentGroupPanel({
               <div className="flex flex-wrap items-center gap-2">
                 <span className="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-3 py-1 text-[11px] font-extrabold uppercase tracking-wider">
                   <Users className="h-3.5 w-3.5 text-amber-300" />
-                  {role === "student" ? `Lớp ${currentUser.className}` : "Quản trị Nhóm học tập"}
+                  {role === "student"
+                    ? isMergedCohort
+                      ? `Lớp học phần ${data?.className} (Bạn: ${currentUser.className})`
+                      : `Lớp ${currentUser.className}`
+                    : "Quản trị Nhóm học tập"}
                 </span>
+                {isMergedCohort && (
+                  <span className="rounded-full bg-sky-400/20 px-2.5 py-0.5 text-[11px] font-bold text-sky-100">
+                    Gộp chung: {data?.memberClasses?.join(" · ")}
+                  </span>
+                )}
                 {data?.locked && (
                   <span className="inline-flex items-center gap-1 rounded-full bg-amber-400 px-2.5 py-0.5 text-[11px] font-extrabold text-slate-950">
                     <Lock className="h-3 w-3" />
@@ -213,13 +249,15 @@ export function StudentGroupPanel({
               </div>
               <h2 className="mt-2 text-xl font-extrabold sm:text-2xl">
                 {role === "student"
-                  ? "Chọn Nhóm Học Tập & Đề Xuất Nhóm Trưởng"
-                  : `Quản lý Nhóm học tập — ${data?.className || selectedClass}`}
+                  ? `Chọn Nhóm Học Tập & Đề Xuất Nhóm Trưởng — ${data?.className || currentUser.className}`
+                  : `Quản lý Nhóm học tập — ${data?.className || selectedClass || "245311A"}`}
               </h2>
               <p className="mt-1 text-xs text-blue-100 sm:text-sm">
                 {role === "student"
-                  ? "Mỗi sinh viên chỉ chọn duy nhất 1 nhóm trong lớp mình để thi đấu Ai Là Triệu Phú & cộng điểm nhóm. Thành viên trong nhóm có thể đề xuất Nhóm trưởng!"
-                  : "Cấu hình số nhóm theo từng lớp (cách ly tuyệt đối giữa các lớp), duyệt Nhóm trưởng chính thức và liên kết trực tiếp với Đấu Nhóm Ai Là Triệu Phú."}
+                  ? isMergedCohort
+                    ? `Sinh viên các lớp ${data?.memberClasses?.join(", ")} học chung lớp lớn ${data?.className} và chọn chung 1 nhóm (Nhóm 1–${data?.groupCount || 6}). Thành viên cùng nhóm có thể đề xuất Nhóm trưởng!`
+                    : "Mỗi sinh viên chỉ chọn duy nhất 1 nhóm trong lớp mình để thi đấu Ai Là Triệu Phú & cộng điểm nhóm. Thành viên trong nhóm có thể đề xuất Nhóm trưởng!"
+                  : "Cấu hình số nhóm theo lớp học phần lớn (gộp nhiều lớp nhỏ vào chung 1 lớp lớn), duyệt Nhóm trưởng chính thức và liên kết trực tiếp với Đấu Nhóm Ai Là Triệu Phú."}
               </p>
             </div>
 
@@ -247,92 +285,187 @@ export function StudentGroupPanel({
 
         {/* LECTURER CONTROLS BAR */}
         {role === "lecturer" && (
-          <div className="flex flex-wrap items-end justify-between gap-4 border-b border-slate-100 bg-slate-50/90 p-4 sm:px-6">
-            <div className="flex flex-wrap items-end gap-3">
-              <div>
-                <label className="mb-1 block text-xs font-bold text-slate-600">Chọn lớp học</label>
-                <select
-                  value={selectedClass}
-                  onChange={(e) => setSelectedClass(e.target.value)}
-                  className="input-field py-2 text-xs font-bold"
-                >
-                  {availableClasses.map((c) => (
-                    <option key={c} value={c}>
-                      {c}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div>
-                <label className="mb-1 block text-xs font-bold text-slate-600">
-                  Số lượng nhóm của lớp
-                </label>
-                <div className="flex items-center gap-2">
+          <div className="border-b border-slate-100 bg-slate-50/90 p-4 sm:px-6">
+            <div className="flex flex-wrap items-end justify-between gap-4">
+              <div className="flex flex-wrap items-end gap-3">
+                <div>
+                  <label className="mb-1 block text-xs font-bold text-slate-600">
+                    Chọn lớp học phần
+                  </label>
                   <select
-                    value={draftGroupCount}
-                    onChange={(e) => setDraftGroupCount(Number(e.target.value))}
-                    className="input-field w-32 py-2 text-xs font-bold"
+                    value={data?.className || selectedClass}
+                    onChange={(e) => setSelectedClass(e.target.value)}
+                    className="input-field py-2 text-xs font-bold"
                   >
-                    {[2, 3, 4, 5, 6, 7, 8, 9, 10, 12].map((n) => (
-                      <option key={n} value={n}>
-                        {n} nhóm
+                    {cohortOptions.map((opt) => (
+                      <option key={opt.name} value={opt.name}>
+                        {opt.label}
+                        {opt.studentCount > 0 ? ` · ${opt.studentCount} SV` : ""}
                       </option>
                     ))}
                   </select>
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() =>
-                      void handleLecturerAction({
-                        action: "config",
-                        groupCount: draftGroupCount,
-                        locked: Boolean(data?.locked),
-                      })
-                    }
-                    className="btn-primary py-2 text-xs"
-                  >
-                    Lưu số nhóm
-                  </button>
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-xs font-bold text-slate-600">
+                    Số lượng nhóm
+                  </label>
+                  <div className="flex items-center gap-2">
+                    <select
+                      value={draftGroupCount}
+                      onChange={(e) => setDraftGroupCount(Number(e.target.value))}
+                      className="input-field w-28 py-2 text-xs font-bold"
+                    >
+                      {[2, 3, 4, 5, 6, 7, 8, 9, 10, 12].map((n) => (
+                        <option key={n} value={n}>
+                          {n} nhóm
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() =>
+                        void handleLecturerAction({
+                          action: "config",
+                          groupCount: draftGroupCount,
+                          locked: Boolean(data?.locked),
+                        })
+                      }
+                      className="btn-primary py-2 text-xs"
+                    >
+                      Lưu số nhóm
+                    </button>
+                  </div>
                 </div>
               </div>
-            </div>
 
-            <div className="flex flex-wrap items-center gap-3">
-              <div className="rounded-xl border border-blue-100 bg-blue-50/70 px-3.5 py-2 text-xs font-bold text-[#004389]">
-                Đã chọn nhóm: <strong>{data?.assignedCount || 0}</strong> /{" "}
-                {data?.totalStudents || 0} SV
+              <div className="flex flex-wrap items-center gap-2.5">
+                <div className="rounded-xl border border-blue-100 bg-blue-50/70 px-3.5 py-2 text-xs font-bold text-[#004389]">
+                  Đã chọn nhóm: <strong>{data?.assignedCount || 0}</strong> /{" "}
+                  {data?.totalStudents || 0} SV
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMergeCohortName(data?.className || "245311A");
+                    setMergeSelectedSubs(data?.memberClasses || rawClassList);
+                    setShowMergeEditor((v) => !v);
+                  }}
+                  className="btn-outline py-2 text-xs"
+                >
+                  <Users className="h-3.5 w-3.5 text-[#004389]" />
+                  {showMergeEditor ? "Đóng gộp lớp" : "Gộp / Sửa lớp lớn"}
+                </button>
+
+                <button
+                  type="button"
+                  disabled={busy || !data}
+                  onClick={() =>
+                    void handleLecturerAction({
+                      action: "config",
+                      groupCount: data?.groupCount || 6,
+                      locked: !data?.locked,
+                    })
+                  }
+                  className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-extrabold shadow-sm transition ${
+                    data?.locked
+                      ? "bg-emerald-600 text-white hover:bg-emerald-700"
+                      : "bg-[#C8102E] text-white hover:bg-red-700"
+                  }`}
+                >
+                  {data?.locked ? (
+                    <>
+                      <Unlock className="h-3.5 w-3.5" />
+                      Mở lại cho SV đổi nhóm
+                    </>
+                  ) : (
+                    <>
+                      <Lock className="h-3.5 w-3.5" />
+                      Khóa danh sách nhóm
+                    </>
+                  )}
+                </button>
               </div>
-
-              <button
-                type="button"
-                disabled={busy || !data}
-                onClick={() =>
-                  void handleLecturerAction({
-                    action: "config",
-                    groupCount: data?.groupCount || 6,
-                    locked: !data?.locked,
-                  })
-                }
-                className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-extrabold shadow-sm transition ${
-                  data?.locked
-                    ? "bg-emerald-600 text-white hover:bg-emerald-700"
-                    : "bg-[#C8102E] text-white hover:bg-red-700"
-                }`}
-              >
-                {data?.locked ? (
-                  <>
-                    <Unlock className="h-3.5 w-3.5" />
-                    Mở lại cho SV đổi nhóm
-                  </>
-                ) : (
-                  <>
-                    <Lock className="h-3.5 w-3.5" />
-                    Khóa danh sách nhóm
-                  </>
-                )}
-              </button>
             </div>
+
+            {/* OPTIONAL COHORT MERGE EDITOR (FOR FUTURE COMBINED CLASSES) */}
+            {showMergeEditor && (
+              <div className="mt-4 rounded-2xl border border-blue-200 bg-white p-4">
+                <p className="text-xs font-extrabold text-[#004389]">
+                  Gộp nhiều lớp nhỏ thành 1 lớp lớn dùng chung nhóm (VD: 245311A gồm KTYS K50 +
+                  PHCN K52 + TL K52)
+                </p>
+                <div className="mt-3 grid gap-3 sm:grid-cols-12 sm:items-end">
+                  <div className="sm:col-span-4">
+                    <label className="mb-1 block text-[11px] font-bold text-slate-600">
+                      Mã / Tên lớp lớn
+                    </label>
+                    <input
+                      type="text"
+                      value={mergeCohortName}
+                      onChange={(e) => setMergeCohortName(e.target.value)}
+                      placeholder="VD: 245311A"
+                      className="input-field py-2 text-xs font-bold"
+                    />
+                  </div>
+                  <div className="sm:col-span-6">
+                    <label className="mb-1 block text-[11px] font-bold text-slate-600">
+                      Chọn các lớp nhỏ gộp chung nhóm
+                    </label>
+                    <div className="flex flex-wrap gap-2">
+                      {rawClassList.map((sub) => {
+                        const checked = mergeSelectedSubs.includes(sub);
+                        return (
+                          <label
+                            key={sub}
+                            className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-bold transition ${
+                              checked
+                                ? "border-[#004389] bg-blue-50 text-[#004389]"
+                                : "border-slate-200 bg-slate-50 text-slate-600"
+                            }`}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={(e) => {
+                                setMergeSelectedSubs((prev) =>
+                                  e.target.checked ? [...prev, sub] : prev.filter((x) => x !== sub)
+                                );
+                              }}
+                              className="accent-[#004389]"
+                            />
+                            {sub}
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </div>
+                  <div className="sm:col-span-2">
+                    <button
+                      type="button"
+                      disabled={busy || !mergeCohortName.trim() || mergeSelectedSubs.length === 0}
+                      onClick={async () => {
+                        const target = mergeCohortName.trim();
+                        await handleLecturerAction({
+                          action: "config",
+                          className: target,
+                          groupCount: draftGroupCount,
+                          locked: Boolean(data?.locked),
+                          memberClasses: mergeSelectedSubs,
+                        });
+                        setSelectedClass(target);
+                        setShowMergeEditor(false);
+                      }}
+                      className="btn-primary w-full py-2 text-xs"
+                    >
+                      Lưu lớp lớn
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
         )}
 
@@ -409,6 +542,11 @@ export function StudentGroupPanel({
                       </p>
                       <p className="mt-0.5 flex flex-wrap items-center gap-1.5 font-mono text-[11px] text-slate-500">
                         <span>{m.studentCode}</span>
+                        {m.className && (
+                          <span className="rounded bg-slate-100 px-1.5 py-0.5 font-sans text-[10px] font-bold text-slate-600">
+                            {m.className}
+                          </span>
+                        )}
                         {m.nominationVotes > 0 && (
                           <span className="rounded-full bg-amber-100 px-2 py-0.5 font-sans text-[10px] font-bold text-amber-800">
                             {m.nominationVotes} phiếu đề xuất
@@ -520,6 +658,11 @@ export function StudentGroupPanel({
                                     </p>
                                     <p className="font-mono text-[10px] text-slate-500">
                                       {m.studentCode}
+                                      {m.className && (
+                                        <span className="ml-1.5 rounded bg-blue-50 px-1.5 py-0.5 font-sans font-bold text-[#004389]">
+                                          {m.className}
+                                        </span>
+                                      )}
                                       {m.nominationVotes > 0 && (
                                         <span className="ml-1.5 rounded bg-amber-100 px-1.5 py-0.5 font-sans font-bold text-amber-800">
                                           {m.nominationVotes} phiếu
@@ -612,9 +755,13 @@ export function StudentGroupPanel({
               <ShieldCheck className="h-4 w-4 shrink-0" />
               <span>
                 <strong>Quy định:</strong> Mỗi sinh viên chỉ thuộc <strong>01 nhóm duy nhất</strong>{" "}
-                trong lớp <strong>{currentUser.className}</strong>. Thông tin điểm số cá nhân vẫn
-                được giữ riêng tư tuyệt đối; hệ thống chỉ hiển thị danh sách thành viên trong đúng
-                nhóm bạn đã chọn để đề xuất Nhóm trưởng.
+                trong lớp học phần{" "}
+                <strong>
+                  {data?.className || currentUser.className}
+                  {isMergedCohort ? ` (${data?.memberClasses?.join(" · ")})` : ""}
+                </strong>
+                . Thông tin điểm số cá nhân vẫn được giữ riêng tư tuyệt đối; hệ thống chỉ hiển thị
+                danh sách thành viên trong đúng nhóm bạn đã chọn để đề xuất Nhóm trưởng.
               </span>
             </div>
           )}
@@ -662,7 +809,14 @@ export function StudentGroupPanel({
                 >
                   <div className="min-w-0">
                     <p className="truncate font-bold text-slate-800">{st.fullName}</p>
-                    <p className="font-mono text-[11px] text-slate-500">{st.studentCode}</p>
+                    <p className="flex items-center gap-1.5 font-mono text-[11px] text-slate-500">
+                      <span>{st.studentCode}</span>
+                      {st.className && (
+                        <span className="rounded bg-blue-50 px-1.5 py-0.5 font-sans text-[10px] font-bold text-[#004389]">
+                          {st.className}
+                        </span>
+                      )}
+                    </p>
                   </div>
                   <select
                     defaultValue=""

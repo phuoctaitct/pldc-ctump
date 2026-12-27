@@ -612,6 +612,9 @@ export function MillionaireLawGame({
   }, [classes, students]);
 
   const [selectedClass, setSelectedClass] = useState<string>("");
+  const [cohortOptions, setCohortOptions] = useState<
+    Array<{ name: string; label: string; memberClasses: string[]; studentCount: number }>
+  >([]);
   const [classGroups, setClassGroups] = useState<ClassGroupSummary[]>([]);
   const [groupCount, setGroupCount] = useState<number>(6);
   const [loadingGroups, setLoadingGroups] = useState(false);
@@ -647,15 +650,7 @@ export function MillionaireLawGame({
   const [savingReward, setSavingReward] = useState(false);
   const [rewardMsg, setRewardMsg] = useState<string | null>(null);
 
-  // Auto-select first class for lecturer
-  useEffect(() => {
-    if (!selectedClass && derivedClasses.length > 0) {
-      setSelectedClass(derivedClasses[0]);
-    }
-  }, [selectedClass, derivedClasses]);
-
-  const loadClassGroups = useCallback(async (cls: string) => {
-    if (!cls && role === "lecturer") return;
+  const loadClassGroups = useCallback(async (cls?: string) => {
     setLoadingGroups(true);
     try {
       const qs = cls ? `?className=${encodeURIComponent(cls)}` : "";
@@ -664,17 +659,23 @@ export function MillionaireLawGame({
         const data = await res.json();
         setClassGroups(data.groups || []);
         setGroupCount(Math.max(2, Math.min(12, Number(data.groupCount || 6))));
+        if (Array.isArray(data.cohortOptions) && data.cohortOptions.length > 0) {
+          setCohortOptions(data.cohortOptions);
+        }
+        if (data.className && !cls) {
+          setSelectedClass(data.className);
+        }
       }
     } catch {
       // ignore transient network errors
     } finally {
       setLoadingGroups(false);
     }
-  }, [role]);
+  }, []);
 
   useEffect(() => {
-    if (role === "lecturer" && selectedClass) {
-      void loadClassGroups(selectedClass);
+    if (role === "lecturer") {
+      void loadClassGroups(selectedClass || undefined);
     }
   }, [role, selectedClass, loadClassGroups]);
 
@@ -1193,15 +1194,18 @@ export function MillionaireLawGame({
 
                 <div className="grid gap-3 sm:grid-cols-3">
                   <label className="text-[11px] font-bold text-blue-100">
-                    Chọn lớp thi đấu
+                    Chọn lớp học phần thi đấu
                     <select
                       value={selectedClass}
                       onChange={(e) => setSelectedClass(e.target.value)}
                       className="mt-1 w-full rounded-xl border border-white/20 bg-slate-900 px-3 py-2 text-xs font-semibold text-white"
                     >
-                      {derivedClasses.map((c) => (
-                        <option key={c} value={c}>
-                          {c}
+                      {(cohortOptions.length > 0
+                        ? cohortOptions
+                        : derivedClasses.map((c) => ({ name: c, label: c }))
+                      ).map((c) => (
+                        <option key={c.name} value={c.name}>
+                          {c.label}
                         </option>
                       ))}
                     </select>

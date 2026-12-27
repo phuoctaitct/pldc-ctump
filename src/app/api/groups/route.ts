@@ -1,22 +1,78 @@
 import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { getSessionFromCookies } from "@/lib/security";
-import type { ClassGroupMember, ClassGroupSummary, PublicUser } from "@/lib/types";
+import type { ClassGroupConfig, ClassGroupMember, ClassGroupSummary, PublicUser } from "@/lib/types";
+
+interface CohortOption {
+  name: string;
+  label: string;
+  memberClasses: string[];
+  studentCount: number;
+}
+
+function buildCohortOptions(
+  allStudents: PublicUser[],
+  configs: ClassGroupConfig[]
+): CohortOption[] {
+  const rawClasses = Array.from(
+    new Set(allStudents.map((s) => s.className).filter(Boolean))
+  ).sort((a, b) => a.localeCompare(b, "vi"));
+
+  const mergedSubClasses = new Set<string>();
+  const options: CohortOption[] = [];
+
+  // 1. Add merged large cohorts first (e.g. "245311A" = KTYS K50 + PHCN K52 + TL K52)
+  for (const cfg of configs) {
+    const members = (cfg.memberClasses || []).filter(Boolean);
+    if (members.length > 1) {
+      const memberLowers = new Set(members.map((m) => m.toLowerCase()));
+      const cnt = allStudents.filter((s) => memberLowers.has(s.className.toLowerCase())).length;
+      if (cnt > 0 || cfg.className.toLowerCase() === "245311a") {
+        members.forEach((m) => mergedSubClasses.add(m.toLowerCase()));
+        options.push({
+          name: cfg.className,
+          label: `${cfg.className} (Gộp: ${members.join(" + ")})`,
+          memberClasses: members,
+          studentCount: cnt,
+        });
+      }
+    }
+  }
+
+  // 2. Add any standalone classes not belonging to any merged cohort (future classes stay isolated!)
+  for (const cls of rawClasses) {
+    if (mergedSubClasses.has(cls.toLowerCase())) continue;
+    const cnt = allStudents.filter((s) => s.className.toLowerCase() === cls.toLowerCase()).length;
+    options.push({
+      name: cls,
+      label: cls,
+      memberClasses: [cls],
+      studentCount: cnt,
+    });
+  }
+
+  return options;
+}
 
 function buildClassGroupsPayload(
-  className: string,
+  cohortName: string,
+  memberClasses: string[],
   groupCount: number,
   locked: boolean,
-  allClassStudents: PublicUser[],
+  cohortStudents: PublicUser[],
   viewerRole: "student" | "lecturer",
   viewerUser: PublicUser
 ) {
   const groups: ClassGroupSummary[] = [];
 
   for (let num = 1; num <= groupCount; num++) {
-    const rawMembers = allClassStudents
+    const rawMembers = cohortStudents
       .filter((s) => s.groupNumber === num)
-      .sort((a, b) => a.studentCode.localeCompare(b.studentCode));
+      .sort(
+        (a, b) =>
+          a.className.localeCompare(b.className, "vi") ||
+          a.studentCode.localeCompare(b.studentCode)
+      );
 
     // Tally leader nominations strictly from members currently inside this group
     const memberIds = new Set(rawMembers.map((m) => m.id));
@@ -29,7 +85,6 @@ function buildClassGroupsPayload(
 
     const officialLeader = rawMembers.find((m) => m.isGroupLeader) || null;
 
-    // Pick highest-voted nominee (ties broken by studentCode ascending)
     let proposedLeader: PublicUser | null = null;
     let proposedVotes = 0;
     for (const m of rawMembers) {
@@ -48,6 +103,7 @@ function buildClassGroupsPayload(
           id: m.id,
           fullName: m.fullName,
           studentCode: m.studentCode,
+          className: m.className,
           ...(viewerRole === "lecturer" ? { email: m.email } : {}),
           isGroupLeader: Boolean(m.isGroupLeader),
           ...(viewerRole === "lecturer" || m.id === viewerUser.id
@@ -71,27 +127,34 @@ function buildClassGroupsPayload(
 
   const unassigned =
     viewerRole === "lecturer"
-      ? allClassStudents
+      ? cohortStudents
           .filter((s) => !s.groupNumber || s.groupNumber < 1 || s.groupNumber > groupCount)
-          .sort((a, b) => a.studentCode.localeCompare(b.studentCode))
+          .sort(
+            (a, b) =>
+              a.className.localeCompare(b.className, "vi") ||
+              a.studentCode.localeCompare(b.studentCode)
+          )
           .map((s) => ({
             id: s.id,
             fullName: s.fullName,
             studentCode: s.studentCode,
+            className: s.className,
             email: s.email,
           }))
       : undefined;
 
   return {
-    className,
+    className: cohortName,
+    memberClasses,
     groupCount,
     locked,
-    totalStudents: allClassStudents.length,
-    assignedCount: allClassStudents.filter(
+    totalStudents: cohortStudents.length,
+    assignedCount: cohortStudents.filter(
       (s) => s.groupNumber && s.groupNumber >= 1 && s.groupNumber <= groupCount
     ).length,
     ...(viewerRole === "student"
       ? {
+          myClassName: viewerUser.className,
           myGroupNumber: viewerUser.groupNumber ?? null,
           myIsGroupLeader: Boolean(viewerUser.isGroupLeader),
           myLeaderNomineeId: viewerUser.leaderNomineeId ?? null,
@@ -104,9 +167,9 @@ function buildClassGroupsPayload(
 
 /**
  * GET /api/groups?className=...
- * - Student: Strictly isolated to own className. Shows group counts + leader names;
- *   only reveals teammate list inside their OWN joined group (zero grades/emails).
- * - Lecturer: Full roster per group + unassigned students + configuration for selected class.
+ * - Student: Automatically resolves to their large course cohort (e.g., KTYS K50 / PHCN K52 / TL K52 -> 245311A).
+ *   Students in the same large cohort share groups together, while any future separate course class stays isolated!
+ * - Lecturer: Returns unified cohorts (245311A first) + full member rosters + unassigned list.
  */
 export async function GET(req: Request) {
   const session = await getSessionFromCookies();
@@ -122,46 +185,57 @@ export async function GET(req: Request) {
   const url = new URL(req.url);
   const requestedClass = String(url.searchParams.get("className") || "").trim();
 
-  const allStudents = await db.listStudents();
-  const availableClasses = Array.from(
+  const [allStudents, allConfigs] = await Promise.all([
+    db.listStudents(),
+    db.listClassGroupConfigs(),
+  ]);
+
+  const rawClasses = Array.from(
     new Set(allStudents.map((s) => s.className).filter(Boolean))
   ).sort((a, b) => a.localeCompare(b, "vi"));
+  const cohortOptions = buildCohortOptions(allStudents, allConfigs);
 
-  let targetClass: string;
+  let cohort: ClassGroupConfig & { memberClasses: string[] };
   if (viewer.role === "student") {
-    // STRICT CLASS ISOLATION: Students can NEVER inspect another class's groups!
-    targetClass = viewer.className;
+    // STRICT COHORT ISOLATION: Students can ONLY see their own cohort (e.g. 245311A for KTYS K50/PHCN K52/TL K52)
+    cohort = await db.resolveGroupCohort(viewer.className);
   } else {
-    targetClass =
+    const targetName =
       requestedClass && requestedClass !== "all"
         ? requestedClass
-        : availableClasses[0] || "KTYS K50";
+        : cohortOptions[0]?.name || "245311A";
+    cohort = await db.resolveGroupCohort(targetName);
   }
 
-  const config = await db.getClassGroupConfig(targetClass);
-  const classStudents = allStudents.filter(
-    (s) => s.className.toLowerCase() === targetClass.toLowerCase()
-  );
+  const memberLowers = new Set(cohort.memberClasses.map((m) => m.toLowerCase()));
+  const cohortStudents = allStudents.filter((s) => memberLowers.has(s.className.toLowerCase()));
 
   const payload = buildClassGroupsPayload(
-    targetClass,
-    config.groupCount,
-    config.locked,
-    classStudents,
+    cohort.className,
+    cohort.memberClasses,
+    cohort.groupCount,
+    cohort.locked,
+    cohortStudents,
     viewer.role,
     viewer
   );
 
   return NextResponse.json({
     ...payload,
-    ...(viewer.role === "lecturer" ? { classes: availableClasses } : {}),
+    ...(viewer.role === "lecturer"
+      ? {
+          classes: cohortOptions.map((o) => o.name),
+          cohortOptions,
+          rawClasses,
+        }
+      : {}),
   });
 }
 
 /**
  * POST /api/groups (Student self-service actions)
- * - action: "join" { groupNumber: 1..groupCount } -> Join exactly 1 group in own class
- * - action: "nominate_leader" { nomineeId: string } -> Propose a teammate (or self) as Nhóm trưởng
+ * - action: "join" { groupNumber: 1..groupCount } -> Join exactly 1 group in own large cohort (e.g. 245311A)
+ * - action: "nominate_leader" { nomineeId: string } -> Propose a teammate (from any sub-class in same group!) as Nhóm trưởng
  */
 export async function POST(req: Request) {
   const session = await getSessionFromCookies();
@@ -179,37 +253,40 @@ export async function POST(req: Request) {
 
   const body = await req.json();
   const action = String(body.action || "");
-  const config = await db.getClassGroupConfig(student.className);
+  const cohort = await db.resolveGroupCohort(student.className);
+  const memberLowers = new Set(cohort.memberClasses.map((m) => m.toLowerCase()));
 
   if (action === "join") {
-    if (config.locked) {
+    if (cohort.locked) {
       return NextResponse.json(
-        { error: "Giảng viên đã khóa danh sách nhóm của lớp. Vui lòng liên hệ giảng viên nếu cần thay đổi." },
+        {
+          error:
+            "Giảng viên đã khóa danh sách nhóm của lớp học phần. Vui lòng liên hệ giảng viên nếu cần thay đổi.",
+        },
         { status: 403 }
       );
     }
     const groupNumber = Number(body.groupNumber);
-    if (!Number.isInteger(groupNumber) || groupNumber < 1 || groupNumber > config.groupCount) {
+    if (!Number.isInteger(groupNumber) || groupNumber < 1 || groupNumber > cohort.groupCount) {
       return NextResponse.json(
-        { error: `Vui lòng chọn nhóm hợp lệ từ Nhóm 1 đến Nhóm ${config.groupCount}.` },
+        { error: `Vui lòng chọn nhóm hợp lệ từ Nhóm 1 đến Nhóm ${cohort.groupCount}.` },
         { status: 400 }
       );
     }
 
     const updated = await db.setStudentGroup(student.id, groupNumber);
     const allStudents = await db.listStudents();
-    const classStudents = allStudents.filter(
-      (s) => s.className.toLowerCase() === student.className.toLowerCase()
-    );
+    const cohortStudents = allStudents.filter((s) => memberLowers.has(s.className.toLowerCase()));
 
     return NextResponse.json({
       ok: true,
-      message: `Bạn đã đăng ký vào Nhóm ${groupNumber} (${student.className}). Mỗi sinh viên chỉ thuộc 1 nhóm duy nhất.`,
+      message: `Bạn đã đăng ký vào Nhóm ${groupNumber} (Lớp học phần ${cohort.className}). Mỗi sinh viên chỉ thuộc 1 nhóm duy nhất.`,
       data: buildClassGroupsPayload(
-        student.className,
-        config.groupCount,
-        config.locked,
-        classStudents,
+        cohort.className,
+        cohort.memberClasses,
+        cohort.groupCount,
+        cohort.locked,
+        cohortStudents,
         "student",
         updated || student
       ),
@@ -233,7 +310,7 @@ export async function POST(req: Request) {
     if (
       !nominee ||
       nominee.role !== "student" ||
-      nominee.className.toLowerCase() !== student.className.toLowerCase() ||
+      !memberLowers.has(nominee.className.toLowerCase()) ||
       nominee.groupNumber !== student.groupNumber
     ) {
       return NextResponse.json(
@@ -244,18 +321,17 @@ export async function POST(req: Request) {
 
     const updated = await db.nominateGroupLeader(student.id, nominee.id);
     const allStudents = await db.listStudents();
-    const classStudents = allStudents.filter(
-      (s) => s.className.toLowerCase() === student.className.toLowerCase()
-    );
+    const cohortStudents = allStudents.filter((s) => memberLowers.has(s.className.toLowerCase()));
 
     return NextResponse.json({
       ok: true,
       message: `Đã ghi nhận đề xuất "${nominee.fullName}" làm Nhóm trưởng Nhóm ${student.groupNumber}!`,
       data: buildClassGroupsPayload(
-        student.className,
-        config.groupCount,
-        config.locked,
-        classStudents,
+        cohort.className,
+        cohort.memberClasses,
+        cohort.groupCount,
+        cohort.locked,
+        cohortStudents,
         "student",
         updated || student
       ),
@@ -267,7 +343,7 @@ export async function POST(req: Request) {
 
 /**
  * PUT /api/groups (Lecturer management actions)
- * - action: "config" { className, groupCount, locked }
+ * - action: "config" { className, groupCount, locked, memberClasses? }
  * - action: "set_leader" { className, groupNumber, studentId | null }
  * - action: "assign_student" { className, studentId, groupNumber | null }
  */
@@ -295,11 +371,18 @@ export async function PUT(req: Request) {
   if (action === "config") {
     const groupCount = Math.max(2, Math.min(12, Math.floor(Number(body.groupCount) || 6)));
     const locked = Boolean(body.locked);
-    await db.upsertClassGroupConfig(className, groupCount, locked);
-    message = `Đã cập nhật lớp ${className}: ${groupCount} nhóm (${locked ? "Đã khóa đổi nhóm" : "Đang mở cho sinh viên chọn nhóm"}).`;
+    const memberClasses = Array.isArray(body.memberClasses)
+      ? body.memberClasses.map((x: unknown) => String(x || "").trim()).filter(Boolean)
+      : undefined;
+    const saved = await db.upsertClassGroupConfig(className, groupCount, locked, memberClasses);
+    const subLabel =
+      saved.memberClasses.length > 1 ? ` (gộp ${saved.memberClasses.join(" + ")})` : "";
+    message = `Đã cập nhật lớp ${saved.className}${subLabel}: ${groupCount} nhóm (${locked ? "Đã khóa đổi nhóm" : "Đang mở cho sinh viên chọn nhóm"}).`;
   } else if (action === "set_leader") {
     const groupNumber = Number(body.groupNumber);
     const studentId = body.studentId ? String(body.studentId) : null;
+    const cohort = await db.resolveGroupCohort(className);
+    const memberLowers = new Set(cohort.memberClasses.map((m) => m.toLowerCase()));
     if (!Number.isInteger(groupNumber) || groupNumber < 1 || groupNumber > 12) {
       return NextResponse.json({ error: "Số nhóm không hợp lệ." }, { status: 400 });
     }
@@ -307,7 +390,7 @@ export async function PUT(req: Request) {
       const target = await db.findUserById(studentId);
       if (
         !target ||
-        target.className.toLowerCase() !== className.toLowerCase() ||
+        !memberLowers.has(target.className.toLowerCase()) ||
         target.groupNumber !== groupNumber
       ) {
         return NextResponse.json(
@@ -315,10 +398,10 @@ export async function PUT(req: Request) {
           { status: 400 }
         );
       }
-      await db.setOfficialGroupLeader(className, groupNumber, studentId);
-      message = `Đã xác nhận ${target.fullName} làm Nhóm trưởng chính thức của Nhóm ${groupNumber}!`;
+      await db.setOfficialGroupLeader(cohort.className, groupNumber, studentId);
+      message = `Đã xác nhận ${target.fullName} (${target.className}) làm Nhóm trưởng chính thức của Nhóm ${groupNumber}!`;
     } else {
-      await db.setOfficialGroupLeader(className, groupNumber, null);
+      await db.setOfficialGroupLeader(cohort.className, groupNumber, null);
       message = `Đã bỏ chỉ định Nhóm trưởng chính thức của Nhóm ${groupNumber}.`;
     }
   } else if (action === "assign_student") {
@@ -326,13 +409,13 @@ export async function PUT(req: Request) {
     const rawGroup = body.groupNumber;
     const groupNumber =
       rawGroup === null || rawGroup === "" || rawGroup === undefined ? null : Number(rawGroup);
-    const config = await db.getClassGroupConfig(className);
+    const cohort = await db.resolveGroupCohort(className);
     if (
       groupNumber !== null &&
-      (!Number.isInteger(groupNumber) || groupNumber < 1 || groupNumber > config.groupCount)
+      (!Number.isInteger(groupNumber) || groupNumber < 1 || groupNumber > cohort.groupCount)
     ) {
       return NextResponse.json(
-        { error: `Số nhóm phải từ 1 đến ${config.groupCount}.` },
+        { error: `Số nhóm phải từ 1 đến ${cohort.groupCount}.` },
         { status: 400 }
       );
     }
@@ -343,28 +426,40 @@ export async function PUT(req: Request) {
     await db.setStudentGroup(studentId, groupNumber);
     message =
       groupNumber !== null
-        ? `Đã xếp ${target.fullName} vào Nhóm ${groupNumber}.`
+        ? `Đã xếp ${target.fullName} (${target.className}) vào Nhóm ${groupNumber} — ${cohort.className}.`
         : `Đã gỡ ${target.fullName} khỏi nhóm.`;
   } else {
     return NextResponse.json({ error: "Thao tác không hợp lệ." }, { status: 400 });
   }
 
-  const config = await db.getClassGroupConfig(className);
-  const allStudents = await db.listStudents();
-  const classStudents = allStudents.filter(
-    (s) => s.className.toLowerCase() === className.toLowerCase()
-  );
+  const [allStudents, allConfigs, cohort] = await Promise.all([
+    db.listStudents(),
+    db.listClassGroupConfigs(),
+    db.resolveGroupCohort(className),
+  ]);
+  const memberLowers = new Set(cohort.memberClasses.map((m) => m.toLowerCase()));
+  const cohortStudents = allStudents.filter((s) => memberLowers.has(s.className.toLowerCase()));
+  const cohortOptions = buildCohortOptions(allStudents, allConfigs);
+  const rawClasses = Array.from(
+    new Set(allStudents.map((s) => s.className).filter(Boolean))
+  ).sort((a, b) => a.localeCompare(b, "vi"));
 
   return NextResponse.json({
     ok: true,
     message,
-    data: buildClassGroupsPayload(
-      className,
-      config.groupCount,
-      config.locked,
-      classStudents,
-      "lecturer",
-      lecturer
-    ),
+    data: {
+      ...buildClassGroupsPayload(
+        cohort.className,
+        cohort.memberClasses,
+        cohort.groupCount,
+        cohort.locked,
+        cohortStudents,
+        "lecturer",
+        lecturer
+      ),
+      classes: cohortOptions.map((o) => o.name),
+      cohortOptions,
+      rawClasses,
+    },
   });
 }
