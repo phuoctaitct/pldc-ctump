@@ -46,6 +46,7 @@ export async function GET(request: Request) {
       ? []
       : await db.listStudentProgress(currentUser.id);
 
+    for(const lesson of lessons)if(lesson.chapter==="Chương 2: Pháp luật Y tế & Hành nghề"&&lesson.title.includes("Luật Hiến pháp"))lesson.chapter="Chương 2: Các ngành luật cơ bản"
     const chapters = Array.from(new Set(lessons.map((l) => l.chapter).filter(Boolean))).sort(
       (a, b) => a.localeCompare(b, "vi", { numeric: true })
     );

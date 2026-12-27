@@ -89,7 +89,7 @@ export function ClassroomGameLecturer({
 }: ClassroomGameLecturerProps) {
   const [subTab, setSubTab] = useState<
     "wheel" | "mock_trial" | "doctor_24h" | "treasure3d" | "millionaire" | "rooms" | "create"
-  >("wheel");
+  >("mock_trial");
   const [games, setGames] = useState<EnrichedGame[]>([]);
   const [selectedGameId, setSelectedGameId] = useState<string>("");
 
@@ -106,7 +106,7 @@ export function ClassroomGameLecturer({
   const [pickedStudents, setPickedStudents] = useState<PublicUser[]>([]);
   const [pickedFunnyLine, setPickedFunnyLine] = useState<string>("");
   const [pickedMultiplier, setPickedMultiplier] = useState<number>(1);
-  const [pickedGameLabel, setPickedGameLabel] = useState<string>("🛸 UFO Bắt Người 3D");
+  const [pickedGameLabel, setPickedGameLabel] = useState<string>("Vòng quay gọi tên");
   const [pickedQuestionIdx, setPickedQuestionIdx] = useState(0);
   const [wheelNotice, setWheelNotice] = useState<string | null>(null);
   const [sessionHistory, setSessionHistory] = useState<CallHistoryEntry[]>([]);
@@ -453,11 +453,10 @@ export function ClassroomGameLecturer({
         <div>
           <h3 className="flex items-center gap-2 text-lg font-extrabold text-[#004389]">
             <Gamepad2 className="h-5 w-5 text-[#C8102E]" />
-            Hệ thống Trò chơi Lớp học &amp; Gọi tên 3D CTUMP (Cộng điểm chuyên cần)
+            Thảo luận tình huống và gọi tên
           </h3>
           <p className="text-xs text-slate-500">
-            Bộ 8 trò chơi gọi tên (ưu tiên 🛸 UFO Bắt Người 3D CTUMP), Upload 10–15 câu hỏi mỗi buổi
-            học, Warm Calling, chiếu toàn màn hình &amp; đồng bộ điểm cộng Google Sheet.
+            Chọn sinh viên bằng vòng quay hoặc tổ chức phiên tòa và thảo luận tình huống y tế.
           </p>
         </div>
 
@@ -468,7 +467,7 @@ export function ClassroomGameLecturer({
             className={subTab === "wheel" ? "btn-crimson py-2 text-xs" : "btn-outline py-2 text-xs"}
           >
             <Dices className="h-4 w-4" />
-            8 Game Gọi Tên 3D (UFO, Đua Ngựa…)
+            Vòng quay gọi tên
           </button>
           <button
             type="button"
@@ -668,11 +667,10 @@ export function ClassroomGameLecturer({
                   <div className="flex flex-wrap items-start justify-between gap-3">
                     <div>
                       <h5 className="text-sm font-extrabold text-[#004389]">
-                        📤 Nạp bộ 10–15 câu hỏi buổi học cho cả 8 trò chơi (Excel .xlsx / CSV / Word .txt / JSON)
+                        📤 Nạp bộ 10–15 câu hỏi buổi học cho vòng quay (Excel .xlsx / CSV / Word .txt / JSON)
                       </h5>
                       <p className="mt-0.5 text-xs text-slate-600">
-                        Dùng chung ngay cho 🦆 Bắt Vịt, 🎡 Vòng Quay, 🕹️ Gắp Thú, 💣 Truyền Bom, 🥚
-                        Đập Trứng Vàng, 🏇 Đua Ngựa, 🛸 UFO Bắt Người và 🦈 Cá Mập Săn Mồi!
+                        Chọn câu hỏi để cả lớp chuẩn bị trước khi quay.
                       </p>
                     </div>
                     <button

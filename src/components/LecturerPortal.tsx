@@ -41,6 +41,7 @@ import {
 import { BrandHeader } from "./BrandHeader";
 import { DropdownMenuBar, type DropdownGroup } from "./DropdownMenuBar";
 import {TeacherSlides} from "./PptxLessonViewer";
+import {VideoImport} from "./CourseVideo";
 import CourseImport from "./CourseImport";
 import LawRoom from "./LawRoom";
 import { ClassroomGameLecturer } from "./ClassroomGameLecturer";
@@ -1196,7 +1197,7 @@ export function LecturerPortal({
                     </option>
                   ))}
                 </select>
-                <CourseImport done={loadLessons}/>
+                <CourseImport done={loadLessons}/><VideoImport/>
                 <button
                   type="button"
                   onClick={() => openAddLessonForChapter("pptx")}

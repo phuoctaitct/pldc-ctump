@@ -359,3 +359,17 @@ export function sanitizeCsvCell(value: string | number | null | undefined): stri
   const safe = /^[=+\-@\t\r]/.test(str) ? `'${str}` : str;
   return `"${safe.replace(/"/g, '""')}"`;
 }
+
+export function sealLecture(bytes:Buffer,context:string){
+ const iv=crypto.randomBytes(12)
+ const cipher=crypto.createCipheriv('aes-256-gcm',getDataEncryptionKey(),iv)
+ cipher.setAAD(Buffer.from(context))
+ const data=Buffer.concat([cipher.update(bytes),cipher.final()])
+ return Buffer.concat([iv,cipher.getAuthTag(),data])
+}
+export function readLecture(bytes:Buffer,context:string){
+ const decipher=crypto.createDecipheriv('aes-256-gcm',getDataEncryptionKey(),bytes.subarray(0,12))
+ decipher.setAAD(Buffer.from(context))
+ decipher.setAuthTag(bytes.subarray(12,28))
+ return Buffer.concat([decipher.update(bytes.subarray(28)),decipher.final()])
+}

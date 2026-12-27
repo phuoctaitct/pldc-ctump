@@ -30,6 +30,7 @@ import { BrandHeader } from "./BrandHeader";
 import { DropdownMenuBar, type DropdownGroup } from "./DropdownMenuBar";
 import { YouTubeInteractivePlayer, type BlindCheckpointHash } from "./YouTubeInteractivePlayer";
 import { PptxLessonViewer } from "./PptxLessonViewer";
+import {CourseVideo} from "./CourseVideo";
 import LawRoom from "./LawRoom";
 import { ClassroomGameStudent } from "./ClassroomGameStudent";
 import { ExamStudentRunner } from "./ExamStudentRunner";
@@ -544,14 +545,14 @@ export function StudentPortal({
                     onProgressUpdated={() => void fetchLessons()}
                   />
                 ) : (
-                  <PptxLessonViewer
+                  <><CourseVideo key={lessonDetail.lesson.id} id={lessonDetail.lesson.id}/><PptxLessonViewer
                     lesson={lessonDetail.lesson}
                     studentWatermark={`${user.studentCode} · ${user.fullName} · ${user.className}`}
                     questions={lessonDetail.questions}
                     initialAttempts={lessonDetail.myAttempts}
                     initialProgress={lessonDetail.myProgress}
                     onProgressUpdated={() => void fetchLessons()}
-                  />
+                  /></>
                 )}
               </div>
             )}
