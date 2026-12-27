@@ -55,10 +55,42 @@ export function getPgPool(): Pool {
   return pgPool;
 }
 
+let initializing: Promise<void> | undefined;
 async function ensurePgSchema() {
   if (pgInitialized) return;
+  initializing ??= prepareDatabase().finally(() => { initializing = undefined; });
+  return initializing;
+}
+async function prepareDatabase() {
   const pool = getPgPool();
   const schemaPath = path.join(process.cwd(), "supabase", "schema.sql");
+  const revision = "20261227-1-" + crypto.createHash("sha256").update(fs.existsSync(schemaPath)?fs.readFileSync(schemaPath):"").digest("hex");
+  const ready = async () => {
+    try {
+      return !!(await pool.query("SELECT 1 FROM pldc_schema_versions WHERE revision=$1",[revision])).rowCount;
+    } catch(e) {
+      if ((e as {code?:string}).code !== "42P01") throw e;
+      return false;
+    }
+  };
+  if (await ready()) { pgInitialized = true; return; }
+  const lock = await pool.connect();
+  try {
+    await lock.query("BEGIN");
+    await lock.query("SELECT pg_advisory_xact_lock(33924711)");
+    if (!(await ready())) {
+      await migrateDatabase(pool, schemaPath);
+      await lock.query("CREATE TABLE IF NOT EXISTS pldc_schema_versions (revision text PRIMARY KEY, applied_at timestamptz DEFAULT now())");
+      await lock.query("INSERT INTO pldc_schema_versions(revision) VALUES ($1) ON CONFLICT DO NOTHING",[revision]);
+    }
+    await lock.query("COMMIT");
+    pgInitialized = true;
+  } catch(e) {
+    await lock.query("ROLLBACK").catch(()=>{});
+    throw e;
+  } finally {lock.release();}
+}
+async function migrateDatabase(pool:Pool,schemaPath:string) {
   if (fs.existsSync(schemaPath)) {
     const sql = fs.readFileSync(schemaPath, "utf8");
     await pool.query(sql);
@@ -293,7 +325,6 @@ async function ensurePgSchema() {
 
   // Re-encrypt all existing plaintext sensitive records in Neon Postgres in-place (AES-256-GCM, 100% lossless!)
   await reEncryptExistingPgData(pool);
-  pgInitialized = true;
 }
 
 async function reEncryptExistingPgData(pool: Pool) {
