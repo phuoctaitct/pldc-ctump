@@ -1,6 +1,12 @@
 import { randomInt, randomUUID } from "node:crypto";
-import { DATABASE_CONNECTION_URL, db, getPgPool } from "@/lib/db";
-import { getSessionFromCookies, encryptJson, decryptJson } from "@/lib/security";
+import { DATABASE_CONNECTION_URL, db, generateId, getPgPool } from "@/lib/db";
+import {
+  getSessionFromCookies,
+  encryptJson,
+  decryptJson,
+  decryptField,
+} from "@/lib/security";
+import { pushAttendanceToGoogleSheet } from "@/lib/google-sheet";
 import { lessons } from "./cards";
 
 type Card = { prompt: string; options: string[]; key: number; why: string };
@@ -16,10 +22,172 @@ interface LeaderboardEntry {
   uid: string;
   code: string;
   name: string;
+  className?: string;
+  groupNumber?: number | null;
   kahootPts: number;
   correctCount: number;
   streak: number;
   lastDelta: number;
+}
+
+interface TeamLeaderboardEntry {
+  groupNumber: number;
+  label: string;
+  memberCount: number;
+  totalKahootPts: number;
+  avgKahootPts: number;
+  correctCount: number;
+  totalAnswers: number;
+  accuracyPct: number;
+  leaderName: string | null;
+}
+
+interface CohortOption {
+  name: string;
+  label: string;
+  memberClasses: string[];
+  studentCount: number;
+}
+
+function normalizeClasses(raw: unknown, fallbackCohort: string): string[] {
+  const arr = Array.isArray(raw)
+    ? raw.map((x) => String(x || "").trim()).filter(Boolean)
+    : [];
+  if (arr.length > 0) return Array.from(new Set(arr));
+  return fallbackCohort ? [fallbackCohort] : [];
+}
+
+function isClassAllowedInRoom(
+  studentClass: string,
+  roomCohort: string,
+  allowedClasses: unknown
+): boolean {
+  const s = String(studentClass || "").trim().toLowerCase();
+  if (!s) return false;
+  if (s === String(roomCohort || "").trim().toLowerCase()) return true;
+  const list = normalizeClasses(allowedClasses, roomCohort);
+  return list.some((c) => c.toLowerCase() === s);
+}
+
+async function buildHostCohortMetadata(): Promise<{
+  cohortOptions: CohortOption[];
+  rawClasses: string[];
+}> {
+  const [allStudents, allConfigs, classrooms] = await Promise.all([
+    db.listStudents(),
+    db.listClassGroupConfigs(),
+    db.listClassrooms(),
+  ]);
+
+  const rawClasses = Array.from(
+    new Set([
+      ...classrooms.map((c) => c.name),
+      ...allStudents.map((s) => s.className),
+    ].filter((c) => Boolean(c && c.trim() && c !== "all")))
+  ).sort((a, b) => a.localeCompare(b, "vi"));
+
+  const mergedSubs = new Set<string>();
+  const cohortOptions: CohortOption[] = [];
+
+  for (const cfg of allConfigs) {
+    const members = (cfg.memberClasses || []).filter(Boolean);
+    if (members.length > 1) {
+      const lowers = new Set(members.map((m) => m.toLowerCase()));
+      const cnt = allStudents.filter((s) => lowers.has(s.className.toLowerCase())).length;
+      members.forEach((m) => mergedSubs.add(m.toLowerCase()));
+      cohortOptions.push({
+        name: cfg.className,
+        label: `${cfg.className} (Gộp: ${members.join(" + ")})`,
+        memberClasses: members,
+        studentCount: cnt,
+      });
+    }
+  }
+
+  for (const cls of rawClasses) {
+    if (mergedSubs.has(cls.toLowerCase())) continue;
+    const cnt = allStudents.filter((s) => s.className.toLowerCase() === cls.toLowerCase()).length;
+    cohortOptions.push({
+      name: cls,
+      label: cls,
+      memberClasses: [cls],
+      studentCount: cnt,
+    });
+  }
+
+  return { cohortOptions, rawClasses };
+}
+
+function buildTeamLeaderboardFromRows(
+  rows: Array<{
+    uid: string;
+    groupNumber: number | null;
+    isGroupLeader?: boolean;
+    name: string;
+    kahootPts: number;
+    correctCount: number;
+    totalAnswers: number;
+  }>
+): TeamLeaderboardEntry[] {
+  const byGroup = new Map<
+    number,
+    {
+      members: Set<string>;
+      totalKahootPts: number;
+      correctCount: number;
+      totalAnswers: number;
+      leaderName: string | null;
+    }
+  >();
+
+  for (const r of rows) {
+    const g = r.groupNumber && r.groupNumber > 0 ? r.groupNumber : 0;
+    const entry = byGroup.get(g) || {
+      members: new Set<string>(),
+      totalKahootPts: 0,
+      correctCount: 0,
+      totalAnswers: 0,
+      leaderName: null,
+    };
+    entry.members.add(r.uid);
+    entry.totalKahootPts += r.kahootPts;
+    entry.correctCount += r.correctCount;
+    entry.totalAnswers += r.totalAnswers;
+    if (r.isGroupLeader && !entry.leaderName) {
+      entry.leaderName = r.name;
+    }
+    byGroup.set(g, entry);
+  }
+
+  return Array.from(byGroup.entries())
+    .map(([groupNumber, e]) => {
+      const memberCount = Math.max(1, e.members.size);
+      const avgKahootPts = Math.round(e.totalKahootPts / memberCount);
+      const accuracyPct =
+        e.totalAnswers > 0 ? Math.round((e.correctCount * 100) / e.totalAnswers) : 0;
+      return {
+        groupNumber,
+        label: groupNumber > 0 ? `Tổ / Nhóm ${groupNumber}` : "Chưa vào tổ",
+        memberCount,
+        totalKahootPts: e.totalKahootPts,
+        avgKahootPts,
+        correctCount: e.correctCount,
+        totalAnswers: e.totalAnswers,
+        accuracyPct,
+        leaderName: e.leaderName,
+      };
+    })
+    .sort((a, b) => {
+      // Keep "Chưa vào tổ" (groupNumber === 0) below numbered teams if tied
+      if (a.groupNumber === 0 && b.groupNumber > 0 && a.avgKahootPts === b.avgKahootPts) return 1;
+      if (b.groupNumber === 0 && a.groupNumber > 0 && a.avgKahootPts === b.avgKahootPts) return -1;
+      return (
+        b.avgKahootPts - a.avgKahootPts ||
+        b.totalKahootPts - a.totalKahootPts ||
+        b.accuracyPct - a.accuracyPct ||
+        a.groupNumber - b.groupNumber
+      );
+    });
 }
 
 function shuffleCard(prompt: string, rawOptions: string[], correctIdx: number, why: string): Card {
@@ -63,12 +231,6 @@ function deckFromCustom(items: CustomCardInput[]): Card[] {
   return result;
 }
 
-/**
- * Kahoot! scoring formula:
- * - Correct answer: base 500 + up to 500 speed bonus proportional to remaining time
- * - Streak bonus: +100 per consecutive correct answer starting at streak 2 (max +300)
- * - Double Points (x2) multiplier on final question when doubleLast is enabled
- */
 function computeKahootPoints(
   isCorrect: boolean,
   msLeft: number,
@@ -99,6 +261,8 @@ const schema = `
  ALTER TABLE law_rounds ADD COLUMN IF NOT EXISTS time_sec int NOT NULL DEFAULT 30;
  ALTER TABLE law_rounds ADD COLUMN IF NOT EXISTS double_last boolean NOT NULL DEFAULT true;
  ALTER TABLE law_rounds ADD COLUMN IF NOT EXISTS custom_title text;
+ ALTER TABLE law_rounds ADD COLUMN IF NOT EXISTS allowed_classes jsonb NOT NULL DEFAULT '[]'::jsonb;
+ ALTER TABLE law_rounds ADD COLUMN IF NOT EXISTS team_mode boolean NOT NULL DEFAULT false;
  CREATE TABLE IF NOT EXISTS law_seats(room text references law_rounds(id), learner text,primary key(room,learner));
  ALTER TABLE law_seats ENABLE ROW LEVEL SECURITY;
  CREATE TABLE IF NOT EXISTS law_answers(
@@ -118,12 +282,90 @@ let ready: Promise<void> | undefined;
 const reply = (body: unknown, status = 200) => Response.json(body, { status });
 const fail = (error: string, status = 400) => reply({ error }, status);
 
+async function awardKahootWinningTeam(
+  cohortLabel: string,
+  allowedClasses: string[],
+  groupNumber: number,
+  bonusPoints: number
+) {
+  const safeBonus = Math.max(0.1, Math.min(3, Number(bonusPoints || 0.5)));
+  const allStudents = await db.listStudents();
+  const allowedLowers = new Set(allowedClasses.map((c) => c.toLowerCase()));
+  const members = allStudents.filter(
+    (s) =>
+      allowedLowers.has(s.className.toLowerCase()) &&
+      s.groupNumber === groupNumber
+  );
+  if (members.length === 0) {
+    return { ok: false, error: `Không tìm thấy sinh viên nào thuộc Tổ / Nhóm ${groupNumber} trong lớp ${cohortLabel}.` };
+  }
+
+  const gameId = "game_builtin_kahoot_team";
+  let builtinGame = await db.getGameById(gameId);
+  if (!builtinGame) {
+    const now = new Date().toISOString();
+    builtinGame = await db.createGame({
+      id: gameId,
+      pinCode: "KHTEAM",
+      title: "Thưởng Tổ Vô Địch — Đấu Trường Kahoot CTUMP",
+      description: "Điểm thưởng cộng thêm cho toàn bộ thành viên Tổ/Nhóm chiến thắng Đấu Trường Kahoot.",
+      mode: "live_quiz",
+      targetClass: "all",
+      status: "active",
+      bonusPoints: 1.0,
+      timePerQuestionSeconds: 30,
+      questions: [],
+      pickedStudentIds: [],
+      createdBy: "usr_lecturer_01",
+      createdAt: now,
+      updatedAt: now,
+    });
+  }
+
+  for (const st of members) {
+    await db.upsertGameSubmission({
+      id: generateId("gsub"),
+      gameId,
+      studentId: st.id,
+      studentCode: st.studentCode,
+      studentName: st.fullName,
+      className: st.className,
+      score: 100,
+      correctCount: 1,
+      totalQuestions: 1,
+      bonusPointsAwarded: safeBonus,
+      source: "lecturer_award",
+      submittedAt: new Date().toISOString(),
+    });
+  }
+
+  const settings = await db.getSettings();
+  let sheetSynced = false;
+  if (settings.googleSheetAutoSync && settings.googleSheetWebhookUrl) {
+    try {
+      await pushAttendanceToGoogleSheet();
+      sheetSynced = true;
+    } catch {
+      // non-blocking
+    }
+  }
+
+  return {
+    ok: true,
+    awardedCount: members.length,
+    sheetSynced,
+    message: `Đã cộng thưởng +${safeBonus}đ chuyên cần cho toàn bộ ${members.length} thành viên Tổ / Nhóm ${groupNumber} (${cohortLabel})!${sheetSynced ? " (Đã tự đồng bộ Google Sheet)" : ""}`,
+  };
+}
+
 // =========================================================================
 // Lightweight in-memory fallback ONLY for local dev/testing without Postgres
 // =========================================================================
 interface LocalRoom {
   id: string;
   cohort: string;
+  allowedClasses: string[];
+  teamMode: boolean;
   term: string;
   slot: number;
   topic: number;
@@ -140,11 +382,17 @@ interface LocalRoom {
   expiresMs: number;
   closed: boolean;
   final: boolean;
-  seats: Map<string, { code: string; name: string }>;
+  seats: Map<
+    string,
+    { code: string; name: string; className: string; groupNumber: number | null; isGroupLeader: boolean }
+  >;
   answers: Array<{
     learner: string;
     code: string;
     name: string;
+    className: string;
+    groupNumber: number | null;
+    isGroupLeader: boolean;
     ordinal: number;
     choice: number;
     earned: number;
@@ -169,6 +417,8 @@ function buildLocalLeaderboard(room: LocalRoom, currentOrdinal: number): Leaderb
       uid,
       code: info.code,
       name: info.name,
+      className: info.className,
+      groupNumber: info.groupNumber,
       kahootPts: 0,
       correctCount: 0,
       streak: 0,
@@ -181,6 +431,8 @@ function buildLocalLeaderboard(room: LocalRoom, currentOrdinal: number): Leaderb
       uid: a.learner,
       code: a.code,
       name: a.name,
+      className: a.className,
+      groupNumber: a.groupNumber,
       kahootPts: 0,
       correctCount: 0,
       streak: 0,
@@ -197,8 +449,58 @@ function buildLocalLeaderboard(room: LocalRoom, currentOrdinal: number): Leaderb
   );
 }
 
+function buildLocalTeamLeaderboard(room: LocalRoom): TeamLeaderboardEntry[] {
+  const byUser = new Map<
+    string,
+    {
+      uid: string;
+      groupNumber: number | null;
+      isGroupLeader: boolean;
+      name: string;
+      kahootPts: number;
+      correctCount: number;
+      totalAnswers: number;
+    }
+  >();
+  for (const [uid, info] of room.seats.entries()) {
+    byUser.set(uid, {
+      uid,
+      groupNumber: info.groupNumber,
+      isGroupLeader: info.isGroupLeader,
+      name: info.name,
+      kahootPts: 0,
+      correctCount: 0,
+      totalAnswers: 0,
+    });
+  }
+  for (const a of room.answers) {
+    const cur = byUser.get(a.learner) || {
+      uid: a.learner,
+      groupNumber: a.groupNumber,
+      isGroupLeader: a.isGroupLeader,
+      name: a.name,
+      kahootPts: 0,
+      correctCount: 0,
+      totalAnswers: 0,
+    };
+    cur.kahootPts += a.kahootPts;
+    cur.totalAnswers += 1;
+    if (a.earned > 0) cur.correctCount += 1;
+    byUser.set(a.learner, cur);
+  }
+  return buildTeamLeaderboardFromRows(Array.from(byUser.values()));
+}
+
 async function handleLocalFallback(
-  u: { id: string; role: string; className: string; studentCode: string; fullName: string },
+  u: {
+    id: string;
+    role: string;
+    className: string;
+    studentCode: string;
+    fullName: string;
+    groupNumber?: number | null;
+    isGroupLeader?: boolean;
+  },
   body: Record<string, unknown>
 ): Promise<Response> {
   const teacher = u.role === "lecturer";
@@ -212,6 +514,10 @@ async function handleLocalFallback(
   const timeSecInput = Number(body.timeSec);
   const doubleLastInput = body.doubleLast !== false;
   const synced = body.synced === true;
+  const teamModeInput = body.teamMode === true;
+  const rawSelectedClasses = Array.isArray(body.selectedClasses)
+    ? body.selectedClasses.map((x) => String(x || "").trim()).filter(Boolean)
+    : [];
   const id = String(body.id || "");
   const pin = String(body.pin || "");
   const index = Number(body.index);
@@ -220,7 +526,9 @@ async function handleLocalFallback(
   if (action === "report") {
     const now = Date.now();
     const list = Array.from(rooms.values())
-      .filter((r) => (teacher ? r.ownerId === u.id : r.cohort === u.className))
+      .filter((r) =>
+        teacher ? r.ownerId === u.id : isClassAllowedInRoom(u.className, r.cohort, r.allowedClasses)
+      )
       .map((r) => {
         const closed = r.closed || r.expiresMs <= now;
         const myAns = r.answers.filter((a) => a.learner === u.id);
@@ -231,6 +539,8 @@ async function handleLocalFallback(
           term: r.term,
           slot: r.slot,
           cohort: r.cohort,
+          allowedClasses: r.allowedClasses,
+          teamMode: r.teamMode,
           topic: r.topic,
           synced: r.synced,
           final: r.final,
@@ -242,19 +552,24 @@ async function handleLocalFallback(
           closed,
           pin: teacher && !closed ? r.pin : undefined,
           participants: teacher ? Math.max(distinctLearners, r.seats.size) : myAns.length ? 1 : 0,
-          points: teacher
-            ? r.answers.reduce((s, a) => s + a.earned, 0) / 100
-            : myEarned,
+          points: teacher ? r.answers.reduce((s, a) => s + a.earned, 0) / 100 : myEarned,
         };
       });
 
     const activeCohortRooms = !teacher
       ? Array.from(rooms.values())
-          .filter((r) => r.cohort === u.className && !r.closed && r.expiresMs > now)
+          .filter(
+            (r) =>
+              isClassAllowedInRoom(u.className, r.cohort, r.allowedClasses) &&
+              !r.closed &&
+              r.expiresMs > now
+          )
           .map((r) => ({
             slot: r.slot,
             title: r.title,
             synced: r.synced,
+            teamMode: r.teamMode,
+            cohort: r.cohort,
             expires: new Date(r.expiresMs).toISOString(),
           }))
       : [];
@@ -290,13 +605,30 @@ async function handleLocalFallback(
       }
     }
 
+    const hostMeta = teacher ? await buildHostCohortMetadata() : null;
+
     return reply({
       rooms: list,
       totals: Array.from(totalsMap.values()).sort((a, b) => b.points - a.points),
       topics: teacher ? lessons.map(([name, unit]) => `${name} · ${unit}`) : [],
       topicCounts: teacher ? lessons.map((l) => Math.max(1, l.length - 2)) : [],
+      ...(hostMeta ? { cohortOptions: hostMeta.cohortOptions, rawClasses: hostMeta.rawClasses } : {}),
+      myGroupNumber: !teacher ? (u.groupNumber ?? null) : undefined,
       activeCohortRooms,
     });
+  }
+
+  if (action === "award_team" && teacher) {
+    const room = rooms.get(id);
+    if (!room || room.ownerId !== u.id) return fail("Không tìm thấy phòng.", 404);
+    const groupNumber = Number(body.groupNumber);
+    const bonusPoints = Number(body.bonusPoints || 0.5);
+    if (!Number.isInteger(groupNumber) || groupNumber < 1) {
+      return fail("Chọn Tổ / Nhóm hợp lệ để cộng thưởng.");
+    }
+    const res = await awardKahootWinningTeam(room.cohort, room.allowedClasses, groupNumber, bonusPoints);
+    if (!res.ok) return fail(res.error || "Không thể cộng thưởng tổ.", 400);
+    return reply(res);
   }
 
   if (action === "export" && teacher) {
@@ -353,6 +685,7 @@ async function handleLocalFallback(
     const totalAns = stepAnswers.length;
     const isDoubleNow = room.doubleLast && room.step === room.cards.length - 1 && room.cards.length > 1;
     const leaderboard = buildLocalLeaderboard(room, room.step);
+    const teamLeaderboard = buildLocalTeamLeaderboard(room);
     const results =
       a && !left
         ? {
@@ -373,8 +706,11 @@ async function handleLocalFallback(
       timeSec: room.timeSec,
       doubleLast: room.doubleLast,
       isDoubleNow,
+      teamMode: room.teamMode,
+      allowedClasses: room.allowedClasses,
       results,
       leaderboard: results ? leaderboard.slice(0, 10) : [],
+      teamLeaderboard: results || room.teamMode ? teamLeaderboard : [],
       answers: totalAns,
       prompt: a?.prompt,
       options: a?.options,
@@ -410,6 +746,13 @@ async function handleLocalFallback(
       ) {
         return fail("Đóng phòng đang mở và chọn buổi cùng trò chơi chưa sử dụng.");
       }
+      const resolvedCohort = await db.resolveGroupCohort(cohort);
+      const allowedClasses =
+        rawSelectedClasses.length > 0
+          ? Array.from(new Set(rawSelectedClasses))
+          : resolvedCohort.memberClasses.length > 0
+            ? resolvedCohort.memberClasses
+            : [cohort];
       const cards = isCustom
         ? deckFromCustom((body.customCards as CustomCardInput[]) || [])
         : deckFromLesson(topic);
@@ -428,6 +771,8 @@ async function handleLocalFallback(
       rooms.set(roomId, {
         id: roomId,
         cohort,
+        allowedClasses,
+        teamMode: teamModeInput,
         term,
         slot,
         topic: storedTopic,
@@ -469,7 +814,7 @@ async function handleLocalFallback(
   const room = Array.from(rooms.values()).find(
     (r) =>
       r.pin === pin &&
-      r.cohort === u.className &&
+      isClassAllowedInRoom(u.className, r.cohort, r.allowedClasses) &&
       !r.closed &&
       !r.final &&
       r.expiresMs > Date.now() &&
@@ -487,7 +832,15 @@ async function handleLocalFallback(
   let earned = past.reduce((s, r) => s + r.earned, 0);
 
   if (room.synced) {
-    if (action === "join") room.seats.set(u.id, { code: u.studentCode, name: u.fullName });
+    if (action === "join") {
+      room.seats.set(u.id, {
+        code: u.studentCode,
+        name: u.fullName,
+        className: u.className,
+        groupNumber: u.groupNumber ?? null,
+        isGroupLeader: Boolean(u.isGroupLeader),
+      });
+    }
     n = room.step;
     if (action === "answer" && (room.deadlineMs <= Date.now() || past.some((r) => r.ordinal === n))) {
       return fail("Hết giờ hoặc đã ghi câu trả lời.", 409);
@@ -509,6 +862,9 @@ async function handleLocalFallback(
       learner: u.id,
       code: u.studentCode,
       name: u.fullName,
+      className: u.className,
+      groupNumber: u.groupNumber ?? null,
+      isGroupLeader: Boolean(u.isGroupLeader),
       ordinal: n,
       choice,
       earned: delta,
@@ -528,16 +884,26 @@ async function handleLocalFallback(
     const myCur = room.answers.find((r) => r.learner === u.id && r.ordinal === k);
     const selected = myCur?.choice;
     const stepAnswers = room.answers.filter((r) => r.ordinal === k);
-    const counts = a ? a.options.map((_, i) => stepAnswers.filter((r) => r.choice === i).length) : [];
+    const counts = a ? a.options.map((_, i) => stepAnswers.filter((x) => x.choice === i).length) : [];
     const lb = buildLocalLeaderboard(room, k);
     const myRankIdx = lb.findIndex((x) => x.uid === u.id);
     const myLb = myRankIdx >= 0 ? lb[myRankIdx] : null;
+    const teamLb = room.teamMode ? buildLocalTeamLeaderboard(room) : [];
+    const myGrp = u.groupNumber ?? 0;
+    const myTeamIdx = room.teamMode ? teamLb.findIndex((t) => t.groupNumber === myGrp) : -1;
+    const myTeam = myTeamIdx >= 0 ? teamLb[myTeamIdx] : null;
     const isDoubleNow = room.doubleLast && k === room.cards.length - 1 && room.cards.length > 1;
 
     return reply({
       synced: true,
       id: room.id,
       title: room.title,
+      cohort: room.cohort,
+      teamMode: room.teamMode,
+      myGroupNumber: u.groupNumber ?? null,
+      myTeamRank: myTeamIdx >= 0 ? myTeamIdx + 1 : null,
+      totalTeams: teamLb.length,
+      myTeamAvgPts: myTeam?.avgKahootPts ?? 0,
       topic: room.topic,
       index: k,
       total: room.cards.length,
@@ -565,6 +931,8 @@ async function handleLocalFallback(
               streak: myLb?.streak ?? 0,
               rank: myRankIdx >= 0 ? myRankIdx + 1 : null,
               totalPlayers: lb.length,
+              myTeamRank: myTeamIdx >= 0 ? myTeamIdx + 1 : null,
+              totalTeams: teamLb.length,
             }
           : null,
     });
@@ -575,6 +943,9 @@ async function handleLocalFallback(
   const prevChoice = action === "answer" ? choice : past[n - 1]?.choice;
   return reply({
     title: room.title,
+    cohort: room.cohort,
+    teamMode: room.teamMode,
+    myGroupNumber: u.groupNumber ?? null,
     topic: room.topic,
     index: n,
     total: room.cards.length,
@@ -587,7 +958,7 @@ async function handleLocalFallback(
 }
 
 // =========================================================================
-// Production PostgreSQL Handler (Neon Serverless Postgres)
+// Production PostgreSQL Handler (Supabase Transaction Pooler :6543)
 // =========================================================================
 export async function POST(req: Request) {
   try {
@@ -607,13 +978,14 @@ export async function POST(req: Request) {
 
     const body = (await req.json()) as Record<string, unknown>;
 
-    // Local fallback when Postgres URL is absent (dev/staging only)
     if (!DATABASE_CONNECTION_URL) {
       return handleLocalFallback(u, body);
     }
 
     const {
       synced,
+      teamMode: rawTeamMode,
+      selectedClasses: rawSelectedClasses,
       action,
       cohort,
       term,
@@ -628,8 +1000,12 @@ export async function POST(req: Request) {
       pin,
       index,
       choice,
+      groupNumber: rawGroupNumber,
+      bonusPoints: rawBonusPoints,
     } = body as {
       synced?: boolean;
+      teamMode?: boolean;
+      selectedClasses?: string[];
       action: string;
       cohort?: string;
       term?: string;
@@ -644,6 +1020,8 @@ export async function POST(req: Request) {
       pin?: string;
       index?: number;
       choice?: number;
+      groupNumber?: number;
+      bonusPoints?: number;
     };
 
     const pool = getPgPool();
@@ -666,6 +1044,29 @@ export async function POST(req: Request) {
     });
     await ready;
 
+    if (action === "award_team" && teacher) {
+      const rRow = (
+        await pool.query(
+          "SELECT cohort, allowed_classes FROM law_rounds WHERE id=$1 AND owner_id=$2 LIMIT 1",
+          [id, u.id]
+        )
+      ).rows[0];
+      if (!rRow) return fail("Không tìm thấy phòng Đấu trường.", 404);
+      const groupNum = Number(rawGroupNumber);
+      if (!Number.isInteger(groupNum) || groupNum < 1) {
+        return fail("Vui lòng chọn Tổ / Nhóm hợp lệ.");
+      }
+      const allowed = normalizeClasses(rRow.allowed_classes, rRow.cohort);
+      const res = await awardKahootWinningTeam(
+        String(rRow.cohort),
+        allowed,
+        groupNum,
+        Number(rawBonusPoints || 0.5)
+      );
+      if (!res.ok) return fail(res.error || "Không thể cộng thưởng tổ.", 400);
+      return reply(res);
+    }
+
     if (action === "export" && teacher) {
       const detail = (
         await pool.query(
@@ -682,13 +1083,18 @@ export async function POST(req: Request) {
     if (action === "report") {
       const rooms = (
         await pool.query(
-          `SELECT r.id,r.term,r.slot,r.cohort,r.topic,r.synced,r.final,r.cents,r.time_sec AS "timeSec",r.double_last AS "doubleLast",
+          `SELECT r.id,r.term,r.slot,r.cohort,r.allowed_classes AS "allowedClasses",r.team_mode AS "teamMode",
+           r.topic,r.synced,r.final,r.cents,r.time_sec AS "timeSec",r.double_last AS "doubleLast",
            g.title,r.expires,
            (r.closed OR r.expires<=now()) AS closed,CASE WHEN $1 AND NOT r.closed AND r.expires>now() THEN r.pin END AS pin,
            count(s.id)::int AS participants,coalesce(sum(s.bonus_points_awarded),0)::float AS points
            FROM law_rounds r JOIN classroom_games g ON g.id=r.id
            LEFT JOIN game_submissions s ON s.game_id=r.id AND ($1 OR s.student_id=$2)
-           WHERE ($1 AND r.owner_id=$2) OR (NOT $1 AND r.cohort=$3 AND (s.id IS NOT NULL OR r.final))
+           WHERE ($1 AND r.owner_id=$2)
+              OR (NOT $1 AND (
+                    LOWER(r.cohort) = LOWER($3)
+                    OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(COALESCE(r.allowed_classes, '[]'::jsonb)) elem WHERE LOWER(elem) = LOWER($3))
+                  ) AND (s.id IS NOT NULL OR r.final))
            GROUP BY r.id,g.title ORDER BY r.term DESC,r.cohort,r.slot`,
           [teacher, u.id, u.className]
         )
@@ -706,24 +1112,33 @@ export async function POST(req: Request) {
           ).rows
         : [];
 
-      // For students: show non-sensitive live room notice for their own class (NO PIN leaked!)
       const activeCohortRooms = !teacher
         ? (
             await pool.query(
-              `SELECT r.slot, g.title, r.synced, r.expires
+              `SELECT r.slot, g.title, r.synced, r.team_mode AS "teamMode", r.cohort, r.expires
                FROM law_rounds r JOIN classroom_games g ON g.id=r.id
-               WHERE r.cohort=$1 AND NOT r.closed AND NOT r.final AND r.expires>now()
+               WHERE (
+                 LOWER(r.cohort) = LOWER($1)
+                 OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(COALESCE(r.allowed_classes, '[]'::jsonb)) elem WHERE LOWER(elem) = LOWER($1))
+               ) AND NOT r.closed AND NOT r.final AND r.expires>now()
                ORDER BY r.slot DESC LIMIT 3`,
               [u.className]
             )
           ).rows
         : [];
 
+      const hostMeta = teacher ? await buildHostCohortMetadata() : null;
+
       return reply({
-        rooms,
+        rooms: rooms.map((r) => ({
+          ...r,
+          allowedClasses: normalizeClasses(r.allowedClasses, r.cohort),
+        })),
         totals,
         topics: teacher ? lessons.map(([name, unit]) => `${name} · ${unit}`) : [],
         topicCounts: teacher ? lessons.map((l) => Math.max(1, l.length - 2)) : [],
+        ...(hostMeta ? { cohortOptions: hostMeta.cohortOptions, rawClasses: hostMeta.rawClasses } : {}),
+        myGroupNumber: !teacher ? (u.groupNumber ?? null) : undefined,
         activeCohortRooms,
       });
     }
@@ -742,6 +1157,8 @@ export async function POST(req: Request) {
         const cards = decryptJson<Card[]>(room.cards, []);
         const roomTimeSec = Number(room.time_sec || (room.topic === 10 ? 75 : 30));
         const roomDoubleLast = room.double_last !== false;
+        const roomTeamMode = Boolean(room.team_mode);
+        const allowedClasses = normalizeClasses(room.allowed_classes, room.cohort);
 
         if (action !== "screen") {
           if (index !== room.step) return fail("Màn hình đã đổi câu.", 409);
@@ -769,9 +1186,10 @@ export async function POST(req: Request) {
         ).rows;
         const rosterRows = (
           await p.query(
-            `SELECT t.learner AS uid, u.student_code AS code, u.full_name AS name
+            `SELECT t.learner AS uid, u.student_code AS code, u.full_name AS name,
+             u.class_name AS "className", u.group_number AS "groupNumber", u.is_group_leader AS "isGroupLeader"
              FROM law_seats t JOIN users u ON u.id = t.learner
-             WHERE t.room=$1 ORDER BY u.full_name ASC LIMIT 80`,
+             WHERE t.room=$1 ORDER BY u.group_number NULLS LAST, u.student_code ASC LIMIT 120`,
             [id]
           )
         ).rows;
@@ -797,31 +1215,62 @@ export async function POST(req: Request) {
             : null;
 
         let leaderboard: LeaderboardEntry[] = [];
-        if (results) {
-          const lbRows = (
+        let teamLeaderboard: TeamLeaderboardEntry[] = [];
+        if (results || roomTeamMode) {
+          const allLbRows = (
             await p.query(
               `SELECT a.learner AS uid, u.student_code AS code, u.full_name AS name,
+               u.class_name AS "className", u.group_number AS "groupNumber", u.is_group_leader AS "isGroupLeader",
                coalesce(sum(a.kahoot_pts),0)::int AS "kahootPts",
                count(*) FILTER (WHERE a.earned > 0)::int AS "correctCount",
+               count(*)::int AS "totalAnswers",
                coalesce(max(CASE WHEN a.ordinal = $2 THEN a.kahoot_pts ELSE 0 END), 0)::int AS "lastDelta",
                coalesce((SELECT la.streak FROM law_answers la WHERE la.room=$1 AND la.learner=a.learner ORDER BY la.ordinal DESC LIMIT 1), 0)::int AS streak
                FROM law_answers a JOIN users u ON u.id = a.learner
                WHERE a.room=$1
-               GROUP BY a.learner, u.student_code, u.full_name
-               ORDER BY "kahootPts" DESC, "correctCount" DESC
-               LIMIT 10`,
+               GROUP BY a.learner, u.student_code, u.full_name, u.class_name, u.group_number, u.is_group_leader
+               ORDER BY "kahootPts" DESC, "correctCount" DESC`,
               [id, room.step]
             )
           ).rows;
-          leaderboard = lbRows.map((r) => ({
-            uid: r.uid,
-            code: r.code,
-            name: r.name,
+
+          const decodedRows = allLbRows.map((r) => ({
+            uid: String(r.uid),
+            code: String(r.code || ""),
+            name: decryptField(String(r.name || "")),
+            className: String(r.className || ""),
+            groupNumber: r.groupNumber === null || r.groupNumber === undefined ? null : Number(r.groupNumber),
+            isGroupLeader: Boolean(r.isGroupLeader),
             kahootPts: Number(r.kahootPts || 0),
             correctCount: Number(r.correctCount || 0),
+            totalAnswers: Number(r.totalAnswers || 0),
             streak: Number(r.streak || 0),
             lastDelta: Number(r.lastDelta || 0),
           }));
+
+          if (results) {
+            leaderboard = decodedRows.slice(0, 10);
+          }
+
+          if (roomTeamMode) {
+            // Include seated players who haven't answered yet so teams appear in lobby/board immediately
+            const seenUids = new Set(decodedRows.map((x) => x.uid));
+            const combinedForTeams = [
+              ...decodedRows,
+              ...rosterRows
+                .filter((r) => !seenUids.has(String(r.uid)))
+                .map((r) => ({
+                  uid: String(r.uid),
+                  groupNumber: r.groupNumber === null || r.groupNumber === undefined ? null : Number(r.groupNumber),
+                  isGroupLeader: Boolean(r.isGroupLeader),
+                  name: decryptField(String(r.name || "")),
+                  kahootPts: 0,
+                  correctCount: 0,
+                  totalAnswers: 0,
+                })),
+            ];
+            teamLeaderboard = buildTeamLeaderboardFromRows(combinedForTeams);
+          }
         }
 
         await p.query("COMMIT");
@@ -829,13 +1278,21 @@ export async function POST(req: Request) {
           index: room.step,
           total: cards.length,
           seats: seatsCount,
-          roster: rosterRows.map((r) => ({ code: r.code, name: r.name })),
+          roster: rosterRows.map((r) => ({
+            code: String(r.code || ""),
+            name: decryptField(String(r.name || "")),
+            className: String(r.className || ""),
+            groupNumber: r.groupNumber === null || r.groupNumber === undefined ? null : Number(r.groupNumber),
+          })),
           left,
           timeSec: roomTimeSec,
           doubleLast: roomDoubleLast,
           isDoubleNow,
+          teamMode: roomTeamMode,
+          allowedClasses,
           results,
           leaderboard,
+          teamLeaderboard,
           answers: totalAnswers,
           prompt: a?.prompt,
           options: a?.options,
@@ -895,16 +1352,29 @@ export async function POST(req: Request) {
           ) {
             return fail("Đóng phòng đang mở và chọn buổi cùng trò chơi chưa sử dụng.");
           }
+
+          const explicitClasses = Array.isArray(rawSelectedClasses)
+            ? rawSelectedClasses.map((x) => String(x || "").trim()).filter(Boolean)
+            : [];
+          const resolvedCohort = await db.resolveGroupCohort(cohort);
+          const allowedClasses =
+            explicitClasses.length > 0
+              ? Array.from(new Set(explicitClasses))
+              : resolvedCohort.memberClasses.length > 0
+                ? resolvedCohort.memberClasses
+                : [cohort];
+
           if (
             !(
               await p.query(
-                "SELECT 1 FROM users WHERE role='student' AND class_name=$1 LIMIT 1",
-                [cohort]
+                "SELECT 1 FROM users WHERE role='student' AND LOWER(class_name) = ANY($1::text[]) LIMIT 1",
+                [allowedClasses.map((c) => c.toLowerCase())]
               )
             ).rowCount
           ) {
-            return fail("Lớp chưa có sinh viên.");
+            return fail("Các lớp đã chọn chưa có sinh viên.");
           }
+
           const cards = isCustom
             ? deckFromCustom(Array.isArray(rawCustomCards) ? rawCustomCards : [])
             : deckFromLesson(topic as number);
@@ -920,6 +1390,7 @@ export async function POST(req: Request) {
               ? (rawTimeSec as number)
               : defaultSec;
           const doubleLast = rawDoubleLast !== false;
+          const teamMode = rawTeamMode === true;
 
           const room = "law-" + randomUUID();
           const code = String(randomInt(10000000, 100000000));
@@ -929,8 +1400,8 @@ export async function POST(req: Request) {
             [room, randomUUID(), cleanTitle, cohort, ((cents as number) * cards.length) / 100, u.id]
           );
           await p.query(
-            `INSERT INTO law_rounds(id,cohort,term,slot,topic,pin,owner_id,cards,cents,synced,time_sec,double_last,custom_title)
-             VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
+            `INSERT INTO law_rounds(id,cohort,term,slot,topic,pin,owner_id,cards,cents,synced,time_sec,double_last,custom_title,allowed_classes,team_mode)
+             VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14::jsonb,$15)`,
             [
               room,
               cohort,
@@ -945,6 +1416,8 @@ export async function POST(req: Request) {
               timeSec,
               doubleLast,
               isCustom ? cleanTitle : null,
+              JSON.stringify(allowedClasses),
+              teamMode,
             ]
           );
         } else if (action === "close") {
@@ -980,12 +1453,17 @@ export async function POST(req: Request) {
     if (action === "pulse") {
       const room = (
         await pool.query(
-          `SELECT r.id,r.step,r.topic,r.deadline,r.cards,r.time_sec,r.double_last,r.custom_title,
+          `SELECT r.id,r.cohort,r.allowed_classes,r.team_mode,r.step,r.topic,r.deadline,r.cards,r.time_sec,r.double_last,r.custom_title,
            a.choice,a.kahoot_pts AS "myKahootDelta",coalesce(s.bonus_points_awarded,0)::float AS points
            FROM law_rounds r JOIN law_seats t ON t.room=r.id AND t.learner=$1
            LEFT JOIN law_answers a ON a.room=r.id AND a.learner=$1 AND a.ordinal=r.step
            LEFT JOIN game_submissions s ON s.game_id=r.id AND s.student_id=$1
-           WHERE r.id=$2 AND r.pin=$3 AND r.cohort=$4 AND r.synced AND NOT r.closed AND NOT r.final AND r.expires>now()`,
+           WHERE r.id=$2 AND r.pin=$3
+             AND (
+               LOWER(r.cohort) = LOWER($4)
+               OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(COALESCE(r.allowed_classes, '[]'::jsonb)) elem WHERE LOWER(elem) = LOWER($4))
+             )
+             AND r.synced AND NOT r.closed AND NOT r.final AND r.expires>now()`,
           [u.id, id, pin, u.className]
         )
       ).rows[0];
@@ -998,6 +1476,7 @@ export async function POST(req: Request) {
       const selected = room.choice ?? undefined;
       const roomTimeSec = Number(room.time_sec || (room.topic === 10 ? 75 : 30));
       const roomDoubleLast = room.double_last !== false;
+      const roomTeamMode = Boolean(room.team_mode);
       const isDoubleNow = roomDoubleLast && k === cards.length - 1 && cards.length > 1;
       const title = room.custom_title || lessons[room.topic]?.[0] || "Đấu trường Kahoot";
 
@@ -1006,6 +1485,9 @@ export async function POST(req: Request) {
       let streak = 0;
       let rank: number | null = null;
       let totalPlayers = 0;
+      let myTeamRank: number | null = null;
+      let totalTeams = 0;
+      let myTeamAvgPts = 0;
 
       if (a && !left) {
         const [countsRes, rankRes] = await Promise.all([
@@ -1014,9 +1496,12 @@ export async function POST(req: Request) {
             [room.id, k]
           ),
           pool.query(
-            `SELECT learner, sum(kahoot_pts)::int AS pts,
-             coalesce((SELECT la.streak FROM law_answers la WHERE la.room=$1 AND la.learner=law_answers.learner ORDER BY la.ordinal DESC LIMIT 1), 0)::int AS streak
-             FROM law_answers WHERE room=$1 GROUP BY learner ORDER BY pts DESC`,
+            `SELECT a.learner, u.group_number AS "groupNumber", sum(a.kahoot_pts)::int AS pts,
+             count(*) FILTER (WHERE a.earned > 0)::int AS "correctCount",
+             count(*)::int AS "totalAnswers",
+             coalesce((SELECT la.streak FROM law_answers la WHERE la.room=$1 AND la.learner=a.learner ORDER BY la.ordinal DESC LIMIT 1), 0)::int AS streak
+             FROM law_answers a JOIN users u ON u.id = a.learner
+             WHERE a.room=$1 GROUP BY a.learner, u.group_number ORDER BY pts DESC`,
             [room.id]
           ),
         ]);
@@ -1029,6 +1514,24 @@ export async function POST(req: Request) {
           kahootTotal = Number(rankRes.rows[myIdx].pts || 0);
           streak = Number(rankRes.rows[myIdx].streak || 0);
         }
+        if (roomTeamMode) {
+          const teamLb = buildTeamLeaderboardFromRows(
+            rankRes.rows.map((r) => ({
+              uid: String(r.learner),
+              groupNumber: r.groupNumber === null || r.groupNumber === undefined ? null : Number(r.groupNumber),
+              name: "",
+              kahootPts: Number(r.pts || 0),
+              correctCount: Number(r.correctCount || 0),
+              totalAnswers: Number(r.totalAnswers || 0),
+            }))
+          );
+          totalTeams = teamLb.length;
+          const tIdx = teamLb.findIndex((t) => t.groupNumber === (u.groupNumber ?? 0));
+          if (tIdx >= 0) {
+            myTeamRank = tIdx + 1;
+            myTeamAvgPts = teamLb[tIdx].avgKahootPts;
+          }
+        }
         feedbackObj = {
           correct: selected === a.key,
           why: a.why,
@@ -1040,6 +1543,8 @@ export async function POST(req: Request) {
           streak,
           rank,
           totalPlayers,
+          myTeamRank,
+          totalTeams,
         };
       } else {
         const myStats = (
@@ -1057,6 +1562,12 @@ export async function POST(req: Request) {
       return reply({
         synced: true,
         id: room.id,
+        cohort: room.cohort,
+        teamMode: roomTeamMode,
+        myGroupNumber: u.groupNumber ?? null,
+        myTeamRank,
+        totalTeams,
+        myTeamAvgPts,
         title,
         topic: room.topic,
         index: k,
@@ -1092,7 +1603,13 @@ export async function POST(req: Request) {
       await p.query("SELECT pg_advisory_xact_lock(hashtext($1))", [u.id + pin]);
       const room = (
         await p.query(
-          "SELECT * FROM law_rounds WHERE pin=$1 AND cohort=$2 AND NOT closed AND NOT final AND expires>now() FOR SHARE",
+          `SELECT * FROM law_rounds
+           WHERE pin=$1
+             AND (
+               LOWER(cohort) = LOWER($2)
+               OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(COALESCE(allowed_classes, '[]'::jsonb)) elem WHERE LOWER(elem) = LOWER($2))
+             )
+             AND NOT closed AND NOT final AND expires>now() FOR SHARE`,
           [pin, u.className]
         )
       ).rows[0];
@@ -1102,6 +1619,7 @@ export async function POST(req: Request) {
       if (!cards.length) throw Error("deck");
       const roomTimeSec = Number(room.time_sec || (room.topic === 10 ? 75 : 30));
       const roomDoubleLast = room.double_last !== false;
+      const roomTeamMode = Boolean(room.team_mode);
       const title = room.custom_title || lessons[room.topic]?.[0] || "Đấu trường Kahoot";
 
       const past = (
@@ -1184,6 +1702,9 @@ export async function POST(req: Request) {
         return reply({
           synced: true,
           id: room.id,
+          cohort: room.cohort,
+          teamMode: roomTeamMode,
+          myGroupNumber: u.groupNumber ?? null,
           title,
           topic: room.topic,
           index: k,
@@ -1214,6 +1735,9 @@ export async function POST(req: Request) {
       await p.query("COMMIT");
       return reply({
         title,
+        cohort: room.cohort,
+        teamMode: roomTeamMode,
+        myGroupNumber: u.groupNumber ?? null,
         topic: room.topic,
         index: n,
         total: cards.length,

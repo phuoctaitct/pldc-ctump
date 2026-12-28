@@ -22,6 +22,12 @@ const ACTIVITY_META = {
     title: "Ai Là Triệu Phú Đấu Nhóm — Chương 2 Bài 1 (Luật Hiến pháp)",
     description: "Thi đấu đối kháng giữa các nhóm lớp học (20 câu Chương 2 - Bài 1) và cộng điểm cho toàn bộ thành viên nhóm thắng.",
   },
+  kahoot_team_bonus: {
+    gameId: "game_builtin_kahoot_team",
+    pinCode: "KHTEAM",
+    title: "Thưởng Tổ Vô Địch — Đấu Trường Kahoot CTUMP",
+    description: "Điểm thưởng cộng thêm cho toàn bộ thành viên Tổ/Nhóm chiến thắng Đấu Trường Kahoot.",
+  },
   mock_trial_3d: {
     gameId: "game_builtin_mocktrial3d",
     pinCode: "PTHD3D",

@@ -13,14 +13,20 @@ import {
   Eye,
   EyeOff,
   Flame,
+  FolderPlus,
+  Layers,
   Lock,
   Maximize2,
   Minimize2,
   Play,
+  Plus,
   RefreshCw,
   Sparkles,
+  Swords,
   Trophy,
   Upload,
+  User,
+  UserCheck,
   Users,
   Volume2,
   VolumeX,
@@ -30,8 +36,17 @@ import { playGameSound } from "@/lib/game-audio";
 
 const Film = dynamic(() => import("./LawFilm"), { ssr: false });
 
+type CohortOption = {
+  name: string;
+  label: string;
+  memberClasses: string[];
+  studentCount: number;
+};
+
 type Room = {
   synced?: boolean;
+  teamMode?: boolean;
+  allowedClasses?: string[];
   id: string;
   term: string;
   slot: number;
@@ -63,6 +78,8 @@ type ActiveCohortNotice = {
   slot: number;
   title: string;
   synced: boolean;
+  teamMode?: boolean;
+  cohort?: string;
   expires: string;
 };
 
@@ -71,6 +88,9 @@ type Report = {
   topics: string[];
   topicCounts?: number[];
   totals: Total[];
+  cohortOptions?: CohortOption[];
+  rawClasses?: string[];
+  myGroupNumber?: number | null;
   activeCohortRooms?: ActiveCohortNotice[];
 };
 
@@ -78,22 +98,38 @@ type LeaderboardEntry = {
   uid: string;
   code: string;
   name: string;
+  className?: string;
+  groupNumber?: number | null;
   kahootPts: number;
   correctCount: number;
   streak: number;
   lastDelta: number;
 };
 
+type TeamLeaderboardEntry = {
+  groupNumber: number;
+  label: string;
+  memberCount: number;
+  totalKahootPts: number;
+  avgKahootPts: number;
+  correctCount: number;
+  totalAnswers: number;
+  accuracyPct: number;
+  leaderName: string | null;
+};
+
 type Screen = {
   index: number;
   total: number;
   seats: number;
-  roster?: Array<{ code: string; name: string }>;
+  roster?: Array<{ code: string; name: string; className?: string; groupNumber?: number | null }>;
   answers: number;
   left: number;
   timeSec?: number;
   doubleLast?: boolean;
   isDoubleNow?: boolean;
+  teamMode?: boolean;
+  allowedClasses?: string[];
   prompt?: string;
   options?: string[];
   results?: {
@@ -105,6 +141,7 @@ type Screen = {
     why: string;
   } | null;
   leaderboard?: LeaderboardEntry[];
+  teamLeaderboard?: TeamLeaderboardEntry[];
   serverNow?: number;
 };
 
@@ -119,10 +156,18 @@ type PlayFeedback = {
   streak?: number;
   rank?: number | null;
   totalPlayers?: number;
+  myTeamRank?: number | null;
+  totalTeams?: number;
 };
 
 type Play = {
   synced?: boolean;
+  teamMode?: boolean;
+  cohort?: string;
+  myGroupNumber?: number | null;
+  myTeamRank?: number | null;
+  totalTeams?: number;
+  myTeamAvgPts?: number;
   id?: string;
   left?: number;
   timeSec?: number;
@@ -274,11 +319,13 @@ function KahootProjectorBoard({
   room,
   origin,
   onCloseRoom,
+  onRefreshParent,
   closing,
 }: {
   room: Room;
   origin: string;
   onCloseRoom: () => void;
+  onRefreshParent: () => void;
   closing: boolean;
 }) {
   const arenaRef = useRef<HTMLDivElement | null>(null);
@@ -287,10 +334,13 @@ function KahootProjectorBoard({
   const [busy, setBusy] = useState(false);
   const [soundOn, setSoundOn] = useState(true);
   const [isFullscreen, setIsFullscreen] = useState(false);
-  // Privacy default ON (matches commit 28470dc): lecturer explicitly clicks to reveal Top 5 / Podium on projector!
+  // Privacy default ON: lecturer explicitly clicks to reveal Top 5 / Podium on projector!
   const [showRankings, setShowRankings] = useState(false);
   const [showPodium, setShowPodium] = useState(false);
   const [introFlash, setIntroFlash] = useState<number | null>(null);
+  const [teamBonusPts, setTeamBonusPts] = useState<number>(1.0);
+  const [awardingTeam, setAwardingTeam] = useState(false);
+  const [awardTeamMsg, setAwardTeamMsg] = useState<string | null>(null);
 
   const seq = useRef(0);
   const changing = useRef(false);
@@ -375,7 +425,30 @@ function KahootProjectorBoard({
     ? Math.max(1, ...data.results.counts)
     : 1;
   const isFinalQuestion = Boolean(data && data.index >= 0 && data.index + 1 >= data.total);
+  const isTeamRoom = Boolean(data?.teamMode ?? room.teamMode);
+  const activeAllowedClasses = data?.allowedClasses || room.allowedClasses || [room.cohort];
   const top3 = (data?.leaderboard || []).slice(0, 3);
+  const teamBoard = (data?.teamLeaderboard || []).filter((t) => t.groupNumber > 0 || t.memberCount > 0);
+  const top3Teams = teamBoard.filter((t) => t.groupNumber > 0).slice(0, 3);
+
+  const handleAwardWinningTeam = async (groupNumber: number) => {
+    setAwardingTeam(true);
+    setAwardTeamMsg(null);
+    try {
+      const res = await call("award_team", {
+        id: room.id,
+        groupNumber,
+        bonusPoints: teamBonusPts,
+      });
+      playGameSound("kahoot_podium", soundOn);
+      setAwardTeamMsg(res.message || `Đã cộng thưởng +${teamBonusPts}đ cho Tổ / Nhóm ${groupNumber}!`);
+      onRefreshParent();
+    } catch (e) {
+      setAwardTeamMsg(e instanceof Error ? e.message : "Không thể cộng thưởng tổ.");
+    } finally {
+      setAwardingTeam(false);
+    }
+  };
 
   return (
     <section
@@ -403,9 +476,25 @@ function KahootProjectorBoard({
             <Zap className="h-3.5 w-3.5 fill-amber-300 text-amber-300" />
             Đấu Trường Kahoot CTUMP
           </span>
+          {isTeamRoom ? (
+            <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/25 px-2.5 py-1 text-xs font-extrabold text-emerald-200 ring-1 ring-emerald-400/40">
+              <Swords className="h-3.5 w-3.5" />
+              Thi đấu Theo Tổ / Nhóm
+            </span>
+          ) : (
+            <span className="inline-flex items-center gap-1 rounded-full bg-sky-500/20 px-2.5 py-1 text-xs font-bold text-sky-200">
+              <User className="h-3.5 w-3.5" />
+              Cá nhân
+            </span>
+          )}
           <span className="text-sm font-bold text-sky-100">
-            Buổi {room.slot} · {room.title}
+            {room.cohort} · Buổi {room.slot} · {room.title}
           </span>
+          {activeAllowedClasses.length > 1 && (
+            <span className="rounded-lg bg-sky-500/20 px-2 py-0.5 text-[11px] font-bold text-sky-200">
+              Gộp: {activeAllowedClasses.join(" + ")}
+            </span>
+          )}
           {room.pin && (
             <span className="rounded-lg bg-white/10 px-2.5 py-1 font-mono text-xs font-extrabold tracking-widest text-amber-300">
               PIN: {formattedPin}
@@ -510,12 +599,30 @@ function KahootProjectorBoard({
                     </div>
                   </div>
 
-                  {/* Live Player Roster Chips */}
+                  {/* Live Player Roster Chips OR Team Lobby Counters */}
                   <div className="mt-4 max-h-44 overflow-y-auto">
                     {data.seats === 0 ? (
                       <p className="rounded-xl border border-dashed border-white/20 py-6 text-center text-sm text-sky-200/80">
-                        Đang chờ sinh viên quét mã QR và nhập PIN tham gia phòng chờ...
+                        Đang chờ sinh viên ({activeAllowedClasses.join(" + ")}) quét mã QR và nhập
+                        PIN tham gia phòng chờ...
                       </p>
+                    ) : isTeamRoom && teamBoard.length > 0 && !showRankings ? (
+                      <div className="space-y-2">
+                        <p className="text-[11px] font-bold uppercase tracking-wider text-emerald-300">
+                          Số sinh viên đã vào phòng theo từng Tổ / Nhóm (Ẩn danh tên cá nhân):
+                        </p>
+                        <div className="flex flex-wrap gap-2">
+                          {teamBoard.map((t) => (
+                            <span
+                              key={t.groupNumber}
+                              className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500/20 px-3 py-1.5 text-xs font-extrabold text-white ring-1 ring-emerald-400/35"
+                            >
+                              <Users className="h-3.5 w-3.5 text-amber-300" />
+                              {t.label}: <strong className="text-amber-300">{t.memberCount} SV</strong>
+                            </span>
+                          ))}
+                        </div>
+                      </div>
                     ) : showRankings && data.roster && data.roster.length > 0 ? (
                       <div className="flex flex-wrap gap-2">
                         {data.roster.map((st, idx) => (
@@ -525,6 +632,11 @@ function KahootProjectorBoard({
                           >
                             <span className="h-2 w-2 rounded-full bg-emerald-400" />
                             {st.name}
+                            {st.groupNumber ? (
+                              <span className="rounded bg-amber-400/30 px-1.5 text-[10px] text-amber-200">
+                                Tổ {st.groupNumber}
+                              </span>
+                            ) : null}
                           </span>
                         ))}
                       </div>
@@ -554,78 +666,182 @@ function KahootProjectorBoard({
                 </div>
               </div>
             </div>
-          ) : showPodium && top3.length > 0 ? (
-            /* STAGE 3: KAHOOT TOP 3 WINNER PODIUM */
+          ) : showPodium && (isTeamRoom ? top3Teams.length > 0 : top3.length > 0) ? (
+            /* STAGE 3: KAHOOT TOP 3 WINNER PODIUM (TEAM MODE OR INDIVIDUAL MODE) */
             <div className="space-y-6 py-4 text-center">
               <div>
                 <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-400/20 px-4 py-1 text-xs font-extrabold uppercase tracking-widest text-amber-300">
                   <Trophy className="h-4 w-4" />
-                  Bục Vinh Quang — Đấu Trường Pháp Luật CTUMP
+                  {isTeamRoom
+                    ? `Bục Vinh Quang Các Tổ / Nhóm — ${room.cohort}`
+                    : "Bục Vinh Quang — Đấu Trường Pháp Luật CTUMP"}
                 </span>
                 <h3 className="mt-2 text-2xl font-black text-white sm:text-3xl">
-                  Chúc mừng Top sinh viên xuất sắc nhất!
+                  {isTeamRoom
+                    ? `👑 Chúc mừng ${top3Teams[0]?.label} Vô Địch Đấu Trường Kahoot!`
+                    : "Chúc mừng Top sinh viên xuất sắc nhất!"}
                 </h3>
               </div>
 
-              <div className="mx-auto flex max-w-3xl items-end justify-center gap-4 pt-6">
-                {/* 2nd Place */}
-                {top3[1] && (
-                  <div className="flex w-1/3 flex-col items-center">
-                    <span className="text-3xl">🥈</span>
-                    <p className="mt-1 truncate text-sm font-extrabold text-white">
-                      {top3[1].name}
-                    </p>
-                    <p className="font-mono text-xs text-sky-200">
-                      {top3[1].kahootPts.toLocaleString("vi-VN")} điểm
-                    </p>
-                    <div className="mt-2 flex h-28 w-full flex-col items-center justify-center rounded-t-2xl bg-gradient-to-b from-slate-300 to-slate-500 font-black text-slate-900 shadow-lg">
-                      <span className="text-2xl">#2</span>
-                      <span className="text-xs font-bold">
-                        {top3[1].correctCount}/{data.total} đúng
-                      </span>
-                    </div>
-                  </div>
-                )}
+              {isTeamRoom ? (
+                <>
+                  <div className="mx-auto flex max-w-3xl items-end justify-center gap-4 pt-6">
+                    {top3Teams[1] && (
+                      <div className="flex w-1/3 flex-col items-center">
+                        <span className="text-3xl">🥈</span>
+                        <p className="mt-1 truncate text-sm font-extrabold text-white">
+                          {top3Teams[1].label}
+                        </p>
+                        <p className="font-mono text-xs text-sky-200">
+                          TB {top3Teams[1].avgKahootPts.toLocaleString("vi-VN")} đ/SV
+                        </p>
+                        <div className="mt-2 flex h-28 w-full flex-col items-center justify-center rounded-t-2xl bg-gradient-to-b from-slate-300 to-slate-500 font-black text-slate-900 shadow-lg">
+                          <span className="text-2xl">#2</span>
+                          <span className="text-xs font-bold">
+                            {top3Teams[1].memberCount} SV · {top3Teams[1].accuracyPct}% đúng
+                          </span>
+                        </div>
+                      </div>
+                    )}
 
-                {/* 1st Place */}
-                {top3[0] && (
-                  <div className="flex w-1/3 flex-col items-center">
-                    <Crown className="h-8 w-8 animate-bounce text-amber-300" />
-                    <span className="text-4xl">🥇</span>
-                    <p className="mt-1 truncate text-base font-black text-amber-300">
-                      {top3[0].name}
-                    </p>
-                    <p className="font-mono text-sm font-bold text-white">
-                      {top3[0].kahootPts.toLocaleString("vi-VN")} điểm
-                    </p>
-                    <div className="mt-2 flex h-40 w-full flex-col items-center justify-center rounded-t-2xl bg-gradient-to-b from-amber-300 via-amber-400 to-amber-600 font-black text-slate-950 shadow-2xl ring-4 ring-amber-300/40">
-                      <span className="text-3xl">#1</span>
-                      <span className="text-xs font-extrabold">
-                        {top3[0].correctCount}/{data.total} đúng
-                      </span>
-                    </div>
-                  </div>
-                )}
+                    {top3Teams[0] && (
+                      <div className="flex w-1/3 flex-col items-center">
+                        <Crown className="h-8 w-8 animate-bounce text-amber-300" />
+                        <span className="text-4xl">🥇</span>
+                        <p className="mt-1 truncate text-base font-black text-amber-300">
+                          {top3Teams[0].label}
+                        </p>
+                        <p className="font-mono text-sm font-bold text-white">
+                          TB {top3Teams[0].avgKahootPts.toLocaleString("vi-VN")} đ/SV
+                        </p>
+                        <div className="mt-2 flex h-40 w-full flex-col items-center justify-center rounded-t-2xl bg-gradient-to-b from-amber-300 via-amber-400 to-amber-600 font-black text-slate-950 shadow-2xl ring-4 ring-amber-300/40">
+                          <span className="text-3xl">#1</span>
+                          <span className="text-xs font-extrabold">
+                            {top3Teams[0].memberCount} SV · {top3Teams[0].accuracyPct}% đúng
+                          </span>
+                        </div>
+                      </div>
+                    )}
 
-                {/* 3rd Place */}
-                {top3[2] && (
-                  <div className="flex w-1/3 flex-col items-center">
-                    <span className="text-3xl">🥉</span>
-                    <p className="mt-1 truncate text-sm font-extrabold text-white">
-                      {top3[2].name}
-                    </p>
-                    <p className="font-mono text-xs text-sky-200">
-                      {top3[2].kahootPts.toLocaleString("vi-VN")} điểm
-                    </p>
-                    <div className="mt-2 flex h-20 w-full flex-col items-center justify-center rounded-t-2xl bg-gradient-to-b from-amber-700 to-amber-900 font-black text-amber-100 shadow-lg">
-                      <span className="text-2xl">#3</span>
-                      <span className="text-xs font-bold">
-                        {top3[2].correctCount}/{data.total} đúng
-                      </span>
-                    </div>
+                    {top3Teams[2] && (
+                      <div className="flex w-1/3 flex-col items-center">
+                        <span className="text-3xl">🥉</span>
+                        <p className="mt-1 truncate text-sm font-extrabold text-white">
+                          {top3Teams[2].label}
+                        </p>
+                        <p className="font-mono text-xs text-sky-200">
+                          TB {top3Teams[2].avgKahootPts.toLocaleString("vi-VN")} đ/SV
+                        </p>
+                        <div className="mt-2 flex h-20 w-full flex-col items-center justify-center rounded-t-2xl bg-gradient-to-b from-amber-700 to-amber-900 font-black text-amber-100 shadow-lg">
+                          <span className="text-2xl">#3</span>
+                          <span className="text-xs font-bold">
+                            {top3Teams[2].memberCount} SV · {top3Teams[2].accuracyPct}% đúng
+                          </span>
+                        </div>
+                      </div>
+                    )}
                   </div>
-                )}
-              </div>
+
+                  {/* 1-Click Award Extra Bonus Points to ALL Members of Winning Team */}
+                  {top3Teams[0] && (
+                    <div className="mx-auto max-w-xl rounded-2xl border border-emerald-400/40 bg-emerald-950/60 p-4">
+                      <p className="text-xs font-bold text-emerald-200">
+                        Cộng thêm điểm thưởng chuyên cần cho toàn bộ thành viên{" "}
+                        <strong className="text-amber-300">{top3Teams[0].label}</strong> (tự động
+                        đồng bộ Bảng điểm &amp; Google Sheet):
+                      </p>
+                      <div className="mt-3 flex flex-wrap items-center justify-center gap-2.5">
+                        <select
+                          value={teamBonusPts}
+                          onChange={(e) => setTeamBonusPts(Number(e.target.value))}
+                          className="rounded-xl border border-white/20 bg-slate-900 px-3 py-2 text-xs font-bold text-white"
+                        >
+                          <option value={0.5}>+0.5 điểm / SV</option>
+                          <option value={1.0}>+1.0 điểm / SV</option>
+                          <option value={1.5}>+1.5 điểm / SV</option>
+                          <option value={2.0}>+2.0 điểm / SV</option>
+                        </select>
+                        <button
+                          type="button"
+                          disabled={awardingTeam}
+                          onClick={() => void handleAwardWinningTeam(top3Teams[0].groupNumber)}
+                          className="inline-flex items-center gap-1.5 rounded-xl bg-amber-400 px-4 py-2 text-xs font-black text-slate-950 shadow-lg hover:bg-amber-300 disabled:opacity-50"
+                        >
+                          <UserCheck className="h-4 w-4" />
+                          {awardingTeam
+                            ? "Đang cộng thưởng..."
+                            : `Cộng +${teamBonusPts}đ cho toàn bộ ${top3Teams[0].label}`}
+                        </button>
+                      </div>
+                      {awardTeamMsg && (
+                        <p className="mt-2.5 text-xs font-extrabold text-emerald-300">
+                          ✓ {awardTeamMsg}
+                        </p>
+                      )}
+                    </div>
+                  )}
+                </>
+              ) : (
+                <div className="mx-auto flex max-w-3xl items-end justify-center gap-4 pt-6">
+                  {/* 2nd Place */}
+                  {top3[1] && (
+                    <div className="flex w-1/3 flex-col items-center">
+                      <span className="text-3xl">🥈</span>
+                      <p className="mt-1 truncate text-sm font-extrabold text-white">
+                        {top3[1].name}
+                      </p>
+                      <p className="font-mono text-xs text-sky-200">
+                        {top3[1].kahootPts.toLocaleString("vi-VN")} điểm
+                      </p>
+                      <div className="mt-2 flex h-28 w-full flex-col items-center justify-center rounded-t-2xl bg-gradient-to-b from-slate-300 to-slate-500 font-black text-slate-900 shadow-lg">
+                        <span className="text-2xl">#2</span>
+                        <span className="text-xs font-bold">
+                          {top3[1].correctCount}/{data.total} đúng
+                        </span>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* 1st Place */}
+                  {top3[0] && (
+                    <div className="flex w-1/3 flex-col items-center">
+                      <Crown className="h-8 w-8 animate-bounce text-amber-300" />
+                      <span className="text-4xl">🥇</span>
+                      <p className="mt-1 truncate text-base font-black text-amber-300">
+                        {top3[0].name}
+                      </p>
+                      <p className="font-mono text-sm font-bold text-white">
+                        {top3[0].kahootPts.toLocaleString("vi-VN")} điểm
+                      </p>
+                      <div className="mt-2 flex h-40 w-full flex-col items-center justify-center rounded-t-2xl bg-gradient-to-b from-amber-300 via-amber-400 to-amber-600 font-black text-slate-950 shadow-2xl ring-4 ring-amber-300/40">
+                        <span className="text-3xl">#1</span>
+                        <span className="text-xs font-extrabold">
+                          {top3[0].correctCount}/{data.total} đúng
+                        </span>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* 3rd Place */}
+                  {top3[2] && (
+                    <div className="flex w-1/3 flex-col items-center">
+                      <span className="text-3xl">🥉</span>
+                      <p className="mt-1 truncate text-sm font-extrabold text-white">
+                        {top3[2].name}
+                      </p>
+                      <p className="font-mono text-xs text-sky-200">
+                        {top3[2].kahootPts.toLocaleString("vi-VN")} điểm
+                      </p>
+                      <div className="mt-2 flex h-20 w-full flex-col items-center justify-center rounded-t-2xl bg-gradient-to-b from-amber-700 to-amber-900 font-black text-amber-100 shadow-lg">
+                        <span className="text-2xl">#3</span>
+                        <span className="text-xs font-bold">
+                          {top3[2].correctCount}/{data.total} đúng
+                        </span>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
 
               <div className="flex flex-wrap justify-center gap-3 pt-2">
                 <button
@@ -789,6 +1005,49 @@ function KahootProjectorBoard({
                     </div>
                   )}
 
+                  {/* TEAM LEADERBOARD (Shown automatically in Team Mode — safe to display on projector without individual PII!) */}
+                  {isTeamRoom && teamBoard.length > 0 && (
+                    <div className="rounded-2xl border border-emerald-400/35 bg-emerald-950/50 p-4">
+                      <h4 className="mb-2.5 flex items-center justify-between gap-2 text-xs font-extrabold uppercase tracking-wider text-emerald-300">
+                        <span className="inline-flex items-center gap-1.5">
+                          <Swords className="h-4 w-4 text-amber-300" />
+                          Bảng Xếp Hạng Các Tổ / Nhóm (Tính theo điểm trung bình/SV)
+                        </span>
+                        <span className="text-[11px] font-semibold text-sky-200">
+                          {teamBoard.length} tổ tham gia
+                        </span>
+                      </h4>
+                      <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-5">
+                        {teamBoard.slice(0, 10).map((t, tIdx) => (
+                          <div
+                            key={t.groupNumber}
+                            className={`rounded-xl px-3 py-2.5 text-xs ${
+                              tIdx === 0
+                                ? "bg-amber-400 font-black text-slate-950 shadow-lg"
+                                : "bg-slate-900/80 text-white"
+                            }`}
+                          >
+                            <div className="flex items-center justify-between">
+                              <span className="font-black">
+                                {tIdx === 0 ? "🥇" : tIdx === 1 ? "🥈" : tIdx === 2 ? "🥉" : `#${tIdx + 1}`}{" "}
+                                {t.label}
+                              </span>
+                              <span className="text-[10px] font-bold opacity-80">
+                                {t.memberCount} SV
+                              </span>
+                            </div>
+                            <p className="mt-1 font-mono text-sm font-black">
+                              TB {t.avgKahootPts.toLocaleString("vi-VN")} đ
+                            </p>
+                            <p className="text-[10px] opacity-80">
+                              Tổng {t.totalKahootPts.toLocaleString("vi-VN")}đ · Đúng {t.accuracyPct}%
+                            </p>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
                   {showRankings && data.leaderboard && data.leaderboard.length > 0 && (
                     <div className="rounded-2xl border border-amber-400/30 bg-white/10 p-4">
                       <h4 className="mb-2.5 flex items-center gap-2 text-xs font-extrabold uppercase tracking-wider text-amber-300">
@@ -860,7 +1119,7 @@ function KahootProjectorBoard({
                     </button>
                   ) : (
                     <>
-                      {top3.length > 0 && (
+                      {(isTeamRoom ? top3Teams.length > 0 : top3.length > 0) && (
                         <button
                           type="button"
                           onClick={() => {
@@ -871,7 +1130,7 @@ function KahootProjectorBoard({
                           className="inline-flex items-center gap-2 rounded-xl bg-amber-400 px-5 py-2.5 text-sm font-black text-slate-950 shadow-lg hover:bg-amber-300"
                         >
                           <Trophy className="h-4 w-4" />
-                          Công bố Bục Vinh Quang Top 3
+                          {isTeamRoom ? "Công bố Bục Vinh Quang Top 3 Tổ" : "Công bố Bục Vinh Quang Top 3"}
                         </button>
                       )}
                       <button
@@ -903,8 +1162,10 @@ export default function LawRoom({
 }) {
   const host = !!classes;
   const [synced, setSyncedMode] = useState(true);
+  const [teamMode, setTeamMode] = useState(false);
   const [report, setReport] = useState<Report>({ rooms: [], topics: [], totals: [] });
   const [cohort, setClass] = useState("");
+  const [selectedClasses, setSelectedClasses] = useState<string[]>([]);
   const [term, setTerm] = useState(String(new Date().getFullYear()) + "-1");
   const [slot, setSlot] = useState(3);
   const [deckMode, setDeckMode] = useState<"builtin" | "custom">("builtin");
@@ -912,6 +1173,14 @@ export default function LawRoom({
   const [cents, setCents] = useState(10);
   const [timeSec, setTimeSec] = useState(30);
   const [doubleLast, setDoubleLast] = useState(true);
+
+  // Quick Add New Class & Merge Large Cohort panels right inside Kahoot
+  const [showAddClassBox, setShowAddClassBox] = useState(false);
+  const [newClassInput, setNewClassInput] = useState("");
+  const [showMergeCohortBox, setShowMergeCohortBox] = useState(false);
+  const [mergeNameInput, setMergeNameInput] = useState("245311A");
+  const [mergeSubList, setMergeSubList] = useState<string[]>([]);
+  const [cohortNotice, setCohortNotice] = useState<string | null>(null);
 
   // Custom uploaded Kahoot question bank state
   const [customTitle, setCustomTitle] = useState("");
@@ -983,11 +1252,103 @@ export default function LawRoom({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [play?.synced, play?.id, pin, studentSoundOn]);
 
-  const load = async () => setReport(await call("report"));
+  const load = async () => {
+    const fresh: Report = await call("report");
+    setReport(fresh);
+    if (host && fresh.cohortOptions && fresh.cohortOptions.length > 0) {
+      setClass((prev) => {
+        if (prev) return prev;
+        const first = fresh.cohortOptions![0];
+        setSelectedClasses(first.memberClasses);
+        return first.name;
+      });
+    }
+  };
   useEffect(() => {
     setOrigin(location.origin);
     void load().catch(() => setError("Không đọc được bảng điểm. Hãy thử cập nhật lại."));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  const cohortOptions = useMemo<CohortOption[]>(() => {
+    if (report.cohortOptions && report.cohortOptions.length > 0) {
+      return report.cohortOptions;
+    }
+    return [...new Set([...(classes || []), ...report.rooms.map((r) => r.cohort)])]
+      .filter((x) => x && x !== "all")
+      .map((x) => ({ name: x, label: x, memberClasses: [x], studentCount: 0 }));
+  }, [report.cohortOptions, classes, report.rooms]);
+
+  const rawClassList = useMemo(() => {
+    return Array.from(
+      new Set([...(report.rawClasses || []), ...(classes || [])].filter((c) => c && c !== "all"))
+    ).sort((a, b) => a.localeCompare(b, "vi"));
+  }, [report.rawClasses, classes]);
+
+  const handleSelectCohort = (nextCohort: string) => {
+    setClass(nextCohort);
+    const opt = cohortOptions.find((o) => o.name === nextCohort);
+    if (opt) {
+      setSelectedClasses(opt.memberClasses);
+    } else if (nextCohort) {
+      setSelectedClasses([nextCohort]);
+    } else {
+      setSelectedClasses([]);
+    }
+  };
+
+  const handleQuickAddClass = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const clean = newClassInput.trim();
+    if (!clean) return;
+    setCohortNotice(null);
+    setError("");
+    const res = await fetch("/api/lecturer/classes", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: clean, academicYear: "2026 - 2027", description: "Lớp học phần Pháp luật Đại cương" }),
+    });
+    const d = await res.json();
+    if (!res.ok) {
+      setError(d.error || "Không thể thêm lớp mới.");
+      return;
+    }
+    setNewClassInput("");
+    setShowAddClassBox(false);
+    setCohortNotice(`Đã thêm lớp "${clean}"! Thầy có thể tick chọn lớp này vào Đấu trường hoặc gộp vào lớp lớn.`);
+    setSelectedClasses((prev) => (prev.includes(clean) ? prev : [...prev, clean]));
+    await load();
+    refresh();
+  };
+
+  const handleSaveMergedCohort = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanName = mergeNameInput.trim();
+    if (!cleanName || mergeSubList.length === 0) return;
+    setCohortNotice(null);
+    setError("");
+    const res = await fetch("/api/groups", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "config",
+        className: cleanName,
+        groupCount: 10,
+        locked: false,
+        memberClasses: mergeSubList,
+      }),
+    });
+    const d = await res.json();
+    if (!res.ok) {
+      setError(d.error || "Không thể lưu lớp lớn gộp.");
+      return;
+    }
+    setShowMergeCohortBox(false);
+    setCohortNotice(d.message || `Đã gộp lớp lớn ${cleanName}!`);
+    await load();
+    setClass(cleanName);
+    setSelectedClasses(mergeSubList);
+  };
 
   const list = useMemo(
     () => report.rooms.filter((x) => x.cohort === cohort && x.term === term),
@@ -1103,6 +1464,8 @@ export default function LawRoom({
           const isCustom = deckMode === "custom";
           await call(action, {
             synced,
+            teamMode,
+            selectedClasses: selectedClasses.length > 0 ? selectedClasses : undefined,
             cohort,
             term,
             slot,
@@ -1188,34 +1551,226 @@ export default function LawRoom({
 
         {host ? (
           <>
-            {/* Class & Term Filter */}
-            <div className="grid gap-3 sm:grid-cols-2">
-              <label className="text-xs font-bold uppercase tracking-wide text-slate-600">
-                Lớp học
-                <select className={field} value={cohort} onChange={(e) => setClass(e.target.value)}>
-                  <option value="">— Chọn lớp tổ chức —</option>
-                  {[...new Set([...(classes || []), ...report.rooms.map((r) => r.cohort)])]
-                    .filter((x) => x && x !== "all")
-                    .map((x) => (
-                      <option key={x}>{x}</option>
+            {/* Class / Large Cohort Selector + Multi-Class Selection + Add/Merge Controls */}
+            <div className="space-y-3 rounded-2xl border border-blue-100 bg-blue-50/40 p-4">
+              <div className="grid gap-3 sm:grid-cols-12 sm:items-end">
+                <label className="text-xs font-bold uppercase tracking-wide text-slate-600 sm:col-span-6">
+                  Lớp học phần / Lớp lớn tổ chức
+                  <select
+                    className={field}
+                    value={cohort}
+                    onChange={(e) => handleSelectCohort(e.target.value)}
+                  >
+                    <option value="">— Chọn lớp lớn / lớp học —</option>
+                    {cohortOptions.map((opt) => (
+                      <option key={opt.name} value={opt.name}>
+                        {opt.label}
+                        {opt.studentCount > 0 ? ` · ${opt.studentCount} SV` : ""}
+                      </option>
                     ))}
-                </select>
-              </label>
-              <label className="text-xs font-bold uppercase tracking-wide text-slate-600">
-                Học kỳ (VD: 2026-1, 2026-2)
-                <input
-                  className={field}
-                  value={term}
-                  onChange={(e) => setTerm(e.target.value)}
-                  placeholder="2026-1"
-                  list="law-terms"
-                />
-                <datalist id="law-terms">
-                  {[...new Set(report.rooms.map((r) => r.term))].map((x) => (
-                    <option key={x} value={x} />
-                  ))}
-                </datalist>
-              </label>
+                  </select>
+                </label>
+
+                <label className="text-xs font-bold uppercase tracking-wide text-slate-600 sm:col-span-2">
+                  Học kỳ
+                  <input
+                    className={field}
+                    value={term}
+                    onChange={(e) => setTerm(e.target.value)}
+                    placeholder="2026-1"
+                    list="law-terms"
+                  />
+                  <datalist id="law-terms">
+                    {[...new Set(report.rooms.map((r) => r.term))].map((x) => (
+                      <option key={x} value={x} />
+                    ))}
+                  </datalist>
+                </label>
+
+                <div className="flex flex-wrap gap-2 sm:col-span-4 sm:justify-end">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowAddClassBox((v) => !v);
+                      setShowMergeCohortBox(false);
+                    }}
+                    className="inline-flex items-center gap-1 rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs font-bold text-[#004389] hover:bg-blue-50"
+                  >
+                    <FolderPlus className="h-3.5 w-3.5" />
+                    Thêm lớp
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMergeNameInput(cohort || "245311A");
+                      setMergeSubList(selectedClasses.length > 0 ? selectedClasses : rawClassList);
+                      setShowMergeCohortBox((v) => !v);
+                      setShowAddClassBox(false);
+                    }}
+                    className="inline-flex items-center gap-1 rounded-xl bg-[#004389] px-3 py-2.5 text-xs font-bold text-white hover:bg-blue-900"
+                  >
+                    <Layers className="h-3.5 w-3.5" />
+                    Gộp lớp lớn
+                  </button>
+                </div>
+              </div>
+
+              {/* Multi-Class Checkboxes for This Kahoot Room */}
+              {!live && rawClassList.length > 0 && (
+                <div className="border-t border-blue-100/80 pt-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[11px] font-extrabold uppercase tracking-wider text-[#004389]">
+                      Các lớp nhỏ được phép vào phòng này ({selectedClasses.length} lớp đang chọn):
+                    </span>
+                    <div className="flex gap-2 text-[11px]">
+                      <button
+                        type="button"
+                        onClick={() => setSelectedClasses(rawClassList)}
+                        className="font-bold text-[#004389] hover:underline"
+                      >
+                        Chọn tất cả
+                      </button>
+                      <span className="text-slate-300">|</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const opt = cohortOptions.find((o) => o.name === cohort);
+                          setSelectedClasses(opt ? opt.memberClasses : []);
+                        }}
+                        className="font-bold text-slate-500 hover:underline"
+                      >
+                        Theo lớp lớn
+                      </button>
+                    </div>
+                  </div>
+                  <div className="mt-2 flex flex-wrap gap-2">
+                    {rawClassList.map((sub) => {
+                      const checked = selectedClasses.includes(sub);
+                      return (
+                        <label
+                          key={sub}
+                          className={`inline-flex cursor-pointer items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold transition ${
+                            checked
+                              ? "border-[#004389] bg-[#004389] text-white shadow-sm"
+                              : "border-slate-200 bg-white text-slate-600 hover:border-blue-300"
+                          }`}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={(e) => {
+                              setSelectedClasses((prev) =>
+                                e.target.checked ? [...prev, sub] : prev.filter((x) => x !== sub)
+                              );
+                            }}
+                            className="accent-amber-400"
+                          />
+                          {sub}
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* Quick Add New Class Inline Box */}
+              {showAddClassBox && (
+                <form
+                  onSubmit={handleQuickAddClass}
+                  className="flex flex-wrap items-end gap-2.5 rounded-xl border border-blue-200 bg-white p-3"
+                >
+                  <label className="min-w-[200px] flex-1 text-xs font-bold text-slate-700">
+                    Tên lớp mới cần thêm (VD: YK51-A, Dược K53...)
+                    <input
+                      type="text"
+                      required
+                      value={newClassInput}
+                      onChange={(e) => setNewClassInput(e.target.value)}
+                      placeholder="Nhập tên lớp mới..."
+                      className={field}
+                    />
+                  </label>
+                  <button type="submit" className="btn-primary py-2.5 text-xs">
+                    <Plus className="h-3.5 w-3.5" />
+                    Lưu lớp mới
+                  </button>
+                </form>
+              )}
+
+              {/* Quick Merge Cohort Inline Box */}
+              {showMergeCohortBox && (
+                <form
+                  onSubmit={handleSaveMergedCohort}
+                  className="space-y-3 rounded-xl border border-blue-200 bg-white p-3.5"
+                >
+                  <p className="text-xs font-extrabold text-[#004389]">
+                    Gộp nhiều lớp nhỏ thành 1 Lớp lớn (đồng bộ cho cả Đấu Trường Kahoot &amp; Chia
+                    Nhóm học tập):
+                  </p>
+                  <div className="grid gap-3 sm:grid-cols-12 sm:items-end">
+                    <label className="text-xs font-bold text-slate-700 sm:col-span-4">
+                      Mã / Tên lớp lớn
+                      <input
+                        type="text"
+                        required
+                        value={mergeNameInput}
+                        onChange={(e) => setMergeNameInput(e.target.value)}
+                        placeholder="VD: 245311A"
+                        className={field}
+                      />
+                    </label>
+                    <div className="sm:col-span-6">
+                      <span className="block text-xs font-bold text-slate-700">
+                        Chọn các lớp nhỏ gộp vào lớp lớn
+                      </span>
+                      <div className="mt-1.5 flex flex-wrap gap-1.5">
+                        {rawClassList.map((sub) => {
+                          const checked = mergeSubList.includes(sub);
+                          return (
+                            <label
+                              key={sub}
+                              className={`inline-flex cursor-pointer items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-bold ${
+                                checked
+                                  ? "border-[#004389] bg-blue-50 text-[#004389]"
+                                  : "border-slate-200 bg-slate-50 text-slate-600"
+                              }`}
+                            >
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={(e) =>
+                                  setMergeSubList((prev) =>
+                                    e.target.checked
+                                      ? [...prev, sub]
+                                      : prev.filter((x) => x !== sub)
+                                  )
+                                }
+                                className="accent-[#004389]"
+                              />
+                              {sub}
+                            </label>
+                          );
+                        })}
+                      </div>
+                    </div>
+                    <div className="sm:col-span-2">
+                      <button
+                        type="submit"
+                        disabled={!mergeNameInput.trim() || mergeSubList.length === 0}
+                        className="btn-primary w-full py-2.5 text-xs"
+                      >
+                        Lưu lớp lớn
+                      </button>
+                    </div>
+                  </div>
+                </form>
+              )}
+
+              {cohortNotice && (
+                <p className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-800">
+                  ✓ {cohortNotice}
+                </p>
+              )}
             </div>
 
             {/* ACTIVE LIVE ROOM VIEW */}
@@ -1226,6 +1781,7 @@ export default function LawRoom({
                   room={live}
                   origin={origin}
                   closing={busy}
+                  onRefreshParent={refresh}
                   onCloseRoom={() => {
                     if (confirm("Đóng phòng Đấu trường này và giữ toàn bộ điểm chuyên cần đã ghi?")) {
                       void run("close");
@@ -1275,7 +1831,7 @@ export default function LawRoom({
             ) : (
               /* CREATE NEW KAHOOT / LIVE ROOM PANEL */
               <div className="space-y-4 rounded-2xl border border-slate-200 bg-slate-50/70 p-4 sm:p-5">
-                <div className="grid gap-3 sm:grid-cols-2">
+                <div className="grid gap-3 sm:grid-cols-3">
                   <label className="text-xs font-bold uppercase tracking-wide text-slate-600">
                     Chế độ tổ chức
                     <select
@@ -1284,11 +1840,43 @@ export default function LawRoom({
                       onChange={(e) => setSyncedMode(e.target.value === "live")}
                     >
                       <option value="live">
-                        🏆 Đấu trường Kahoot · Cả lớp trả lời cùng lúc (Đồng hồ + Biểu đồ A/B/C/D)
+                        🏆 Đấu trường Kahoot · Cả lớp trả lời cùng lúc
                       </option>
                       <option value="solo">📝 Tự làm theo tiến độ cá nhân</option>
                     </select>
                   </label>
+
+                  <div>
+                    <span className="block text-xs font-bold uppercase tracking-wide text-slate-600">
+                      Hình thức xếp hạng
+                    </span>
+                    <div className="mt-1 grid grid-cols-2 gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setTeamMode(false)}
+                        className={`inline-flex items-center justify-center gap-1 rounded-xl border px-2.5 py-2.5 text-xs font-extrabold transition ${
+                          !teamMode
+                            ? "border-[#004389] bg-[#004389] text-white shadow"
+                            : "border-slate-300 bg-white text-slate-600 hover:bg-slate-50"
+                        }`}
+                      >
+                        <User className="h-3.5 w-3.5" />
+                        Cá nhân
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setTeamMode(true)}
+                        className={`inline-flex items-center justify-center gap-1 rounded-xl border px-2.5 py-2.5 text-xs font-extrabold transition ${
+                          teamMode
+                            ? "border-emerald-600 bg-emerald-600 text-white shadow"
+                            : "border-slate-300 bg-white text-slate-600 hover:bg-slate-50"
+                        }`}
+                      >
+                        <Swords className="h-3.5 w-3.5" />
+                        Theo Tổ / Nhóm
+                      </button>
+                    </div>
+                  </div>
 
                   <label className="text-xs font-bold uppercase tracking-wide text-slate-600">
                     Buổi học số (1–99)
@@ -1302,6 +1890,16 @@ export default function LawRoom({
                     />
                   </label>
                 </div>
+
+                {teamMode && (
+                  <div className="rounded-xl border border-emerald-200 bg-emerald-50/80 px-3.5 py-2.5 text-xs text-emerald-900">
+                    <strong>👥 Chế độ Thi đấu Theo Tổ / Nhóm đang bật:</strong> Điểm của các bạn
+                    trong cùng Tổ/Nhóm (<code>Nhóm 1 → Nhóm 10</code> thuộc lớp lớn{" "}
+                    <strong>{cohort || "245311A"}</strong>) sẽ tự động tổng hợp &amp; xếp hạng theo
+                    điểm trung bình Tổ ngay trên màn hình chiếu, kèm nút cộng thưởng cho toàn bộ
+                    thành viên Tổ Vô Địch!
+                  </div>
+                )}
 
                 {/* Deck Source Switcher: 15 Built-in CTUMP Topics vs Custom Upload CSV/Excel */}
                 <div className="space-y-3 rounded-2xl border border-blue-100 bg-white p-4">
@@ -1597,7 +2195,16 @@ export default function LawRoom({
                   </span>
                   <div>
                     <p className="text-sm font-extrabold text-emerald-900">
-                      🟢 Đấu trường Kahoot của lớp đang mở!
+                      🟢 Đấu trường Kahoot{" "}
+                      {report.activeCohortRooms[0].cohort
+                        ? `lớp ${report.activeCohortRooms[0].cohort} `
+                        : "của lớp "}
+                      đang mở!{" "}
+                      {report.activeCohortRooms[0].teamMode && (
+                        <span className="ml-1 rounded-full bg-emerald-600 px-2 py-0.5 text-[10px] text-white">
+                          👥 Thi đấu Theo Tổ
+                        </span>
+                      )}
                     </p>
                     <p className="text-xs text-emerald-800">
                       Buổi {report.activeCohortRooms[0].slot}:{" "}
@@ -1644,9 +2251,16 @@ export default function LawRoom({
                 {/* Student Controller HUD */}
                 <div className="flex flex-wrap items-center justify-between gap-2 bg-gradient-to-r from-[#002B5C] via-[#004389] to-[#C8102E] px-5 py-3.5">
                   <div>
-                    <p className="text-[11px] font-bold uppercase tracking-wider text-sky-200">
-                      Đấu Trường Kahoot · +{fmt(play.points)}đ chuyên cần
-                    </p>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <p className="text-[11px] font-bold uppercase tracking-wider text-sky-200">
+                        Đấu Trường Kahoot · +{fmt(play.points)}đ chuyên cần
+                      </p>
+                      {play.teamMode && (
+                        <span className="rounded-full bg-emerald-400/25 px-2 py-0.5 text-[10px] font-extrabold text-emerald-200">
+                          {play.myGroupNumber ? `👥 Tổ / Nhóm ${play.myGroupNumber}` : "👥 Chế độ Theo Tổ"}
+                        </span>
+                      )}
+                    </div>
                     <h3 className="text-base font-extrabold">{play.title}</h3>
                   </div>
 
@@ -1779,12 +2393,23 @@ export default function LawRoom({
                                     ? `🎉 CHÍNH XÁC! +${(play.feedback.kahootDelta || 0).toLocaleString("vi-VN")} điểm Kahoot`
                                     : "Chưa chính xác ở câu này"}
                               </p>
-                              {play.feedback.rank && (
-                                <span className="inline-flex items-center gap-1 rounded-full bg-white/15 px-3 py-1 text-xs font-extrabold text-amber-300">
-                                  <Award className="h-3.5 w-3.5" />
-                                  Hạng #{play.feedback.rank}/{play.feedback.totalPlayers}
-                                </span>
-                              )}
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                {play.teamMode && play.feedback.myTeamRank && (
+                                  <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/30 px-3 py-1 text-xs font-extrabold text-emerald-200">
+                                    <Swords className="h-3.5 w-3.5" />
+                                    {play.myGroupNumber
+                                      ? `Tổ ${play.myGroupNumber}`
+                                      : "Tổ của bạn"}{" "}
+                                    Hạng #{play.feedback.myTeamRank}/{play.feedback.totalTeams}
+                                  </span>
+                                )}
+                                {play.feedback.rank && (
+                                  <span className="inline-flex items-center gap-1 rounded-full bg-white/15 px-3 py-1 text-xs font-extrabold text-amber-300">
+                                    <Award className="h-3.5 w-3.5" />
+                                    Cá nhân #{play.feedback.rank}/{play.feedback.totalPlayers}
+                                  </span>
+                                )}
+                              </div>
                             </div>
                             <p className="mt-1.5 text-sm">
                               <strong>Đáp án đúng:</strong> {play.feedback.answer}
