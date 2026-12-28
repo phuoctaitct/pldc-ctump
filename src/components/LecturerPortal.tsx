@@ -134,10 +134,25 @@ export function LecturerPortal({
     type: "youtube" | "pptx";
     title: string;
     chapter: string;
+    youtubeUrl: string;
+    durationSeconds: number;
     targetClass: string;
     maxAttempts: number;
     availableFrom: string;
     availableUntil: string;
+    loadingQuestions?: boolean;
+    questionsEdited?: boolean;
+    questions: Array<{
+      id?: string;
+      prompt: string;
+      options: [string, string, string, string];
+      correctOptionIndex: number;
+      explanation: string;
+      triggerTimeSeconds: number;
+      timeLimitSeconds: number;
+      points: number;
+      penaltyPoints: number;
+    }>;
   } | null>(null);
   const [savingSchedule, setSavingSchedule] = useState(false);
   const [scheduleErr, setScheduleErr] = useState<string | null>(null);
@@ -590,37 +605,133 @@ export function LecturerPortal({
     return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
   };
 
+  const formatSecMMSS = (sec: number): string => {
+    const s = Math.max(0, Math.floor(sec || 0));
+    const m = Math.floor(s / 60);
+    const rem = s % 60;
+    return `${String(m).padStart(2, "0")}:${String(rem).padStart(2, "0")}`;
+  };
+
+  const openLessonEditor = async (l: (typeof lessons)[number]) => {
+    setScheduleErr(null);
+    setEditingScheduleLesson({
+      id: l.id,
+      type: l.type,
+      title: l.title,
+      chapter: l.chapter,
+      youtubeUrl: l.youtubeUrl || (l.youtubeId ? `https://youtu.be/${l.youtubeId}` : ""),
+      durationSeconds: l.durationSeconds || 0,
+      targetClass: l.targetClass || "all",
+      maxAttempts: Math.max(1, l.maxAttempts || 1),
+      availableFrom: toDatetimeLocalInput(l.availableFrom),
+      availableUntil: toDatetimeLocalInput(l.availableUntil),
+      loadingQuestions: true,
+      questionsEdited: false,
+      questions: [],
+    });
+
+    try {
+      const res = await fetch(`/api/lessons/${l.id}`);
+      if (res.ok) {
+        const detail = await res.json();
+        const qs = Array.isArray(detail.questions) ? detail.questions : [];
+        const fullLesson = detail.lesson || l;
+        setEditingScheduleLesson((prev) =>
+          prev && prev.id === l.id
+            ? {
+                ...prev,
+                youtubeUrl:
+                  fullLesson.youtubeUrl ||
+                  (fullLesson.youtubeId ? `https://youtu.be/${fullLesson.youtubeId}` : prev.youtubeUrl),
+                durationSeconds: fullLesson.durationSeconds || prev.durationSeconds,
+                loadingQuestions: false,
+                questions: qs.map(
+                  (q: {
+                    id?: string;
+                    prompt?: string;
+                    options?: string[];
+                    correctOptionIndex?: number;
+                    explanation?: string;
+                    triggerTimeSeconds?: number | null;
+                    timeLimitSeconds?: number;
+                    points?: number;
+                    penaltyPoints?: number;
+                  }) => ({
+                    id: q.id,
+                    prompt: String(q.prompt || ""),
+                    options: [
+                      String(q.options?.[0] || ""),
+                      String(q.options?.[1] || ""),
+                      String(q.options?.[2] || ""),
+                      String(q.options?.[3] || ""),
+                    ] as [string, string, string, string],
+                    correctOptionIndex: Number(q.correctOptionIndex || 0),
+                    explanation: String(q.explanation || ""),
+                    triggerTimeSeconds: Number(q.triggerTimeSeconds ?? 60),
+                    timeLimitSeconds: Number(q.timeLimitSeconds || 8),
+                    points: Number(q.points || 1.25),
+                    penaltyPoints: Number(q.penaltyPoints ?? 2),
+                  })
+                ),
+              }
+            : prev
+        );
+      } else {
+        setEditingScheduleLesson((prev) =>
+          prev && prev.id === l.id ? { ...prev, loadingQuestions: false } : prev
+        );
+      }
+    } catch {
+      setEditingScheduleLesson((prev) =>
+        prev && prev.id === l.id ? { ...prev, loadingQuestions: false } : prev
+      );
+    }
+  };
+
   const handleSaveLessonSchedule = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingScheduleLesson) return;
     setScheduleErr(null);
     setSavingSchedule(true);
     try {
+      const payload: Record<string, unknown> = {
+        title: editingScheduleLesson.title,
+        chapter: editingScheduleLesson.chapter,
+        targetClass: editingScheduleLesson.targetClass,
+        maxAttempts: Math.max(1, Math.min(99, Math.floor(editingScheduleLesson.maxAttempts || 1))),
+        availableFrom: editingScheduleLesson.availableFrom
+          ? new Date(editingScheduleLesson.availableFrom).toISOString()
+          : null,
+        availableUntil: editingScheduleLesson.availableUntil
+          ? new Date(editingScheduleLesson.availableUntil).toISOString()
+          : null,
+      };
+      if (editingScheduleLesson.type === "youtube") {
+        if (editingScheduleLesson.youtubeUrl.trim()) {
+          payload.youtubeUrl = editingScheduleLesson.youtubeUrl.trim();
+        }
+        if (editingScheduleLesson.durationSeconds > 0) {
+          payload.durationSeconds = Math.floor(editingScheduleLesson.durationSeconds);
+        }
+      }
+      if (editingScheduleLesson.questionsEdited && !editingScheduleLesson.loadingQuestions) {
+        payload.questions = editingScheduleLesson.questions;
+      }
+
       const res = await fetch(`/api/lessons/${editingScheduleLesson.id}`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          title: editingScheduleLesson.title,
-          chapter: editingScheduleLesson.chapter,
-          targetClass: editingScheduleLesson.targetClass,
-          maxAttempts: Math.max(1, Math.min(99, Math.floor(editingScheduleLesson.maxAttempts || 1))),
-          availableFrom: editingScheduleLesson.availableFrom
-            ? new Date(editingScheduleLesson.availableFrom).toISOString()
-            : null,
-          availableUntil: editingScheduleLesson.availableUntil
-            ? new Date(editingScheduleLesson.availableUntil).toISOString()
-            : null,
-        }),
+        body: JSON.stringify(payload),
       });
       const data = await res.json();
       if (!res.ok) {
-        setScheduleErr(data.error || "Không thể lưu thời hạn bài giảng.");
+        setScheduleErr(data.error || "Không thể lưu thay đổi bài giảng.");
       } else {
         setEditingScheduleLesson(null);
         await loadLessons();
       }
     } catch {
-      setScheduleErr("Lỗi kết nối khi lưu thời hạn.");
+      setScheduleErr("Lỗi kết nối khi lưu thay đổi.");
     } finally {
       setSavingSchedule(false);
     }
@@ -1372,23 +1483,13 @@ export function LecturerPortal({
                             <div className="flex flex-wrap items-center gap-1.5">
                               <button
                                 type="button"
-                                onClick={() => {
-                                  setScheduleErr(null);
-                                  setEditingScheduleLesson({
-                                    id: l.id,
-                                    type: l.type,
-                                    title: l.title,
-                                    chapter: l.chapter,
-                                    targetClass: l.targetClass || "all",
-                                    maxAttempts: Math.max(1, l.maxAttempts || 1),
-                                    availableFrom: toDatetimeLocalInput(l.availableFrom),
-                                    availableUntil: toDatetimeLocalInput(l.availableUntil),
-                                  });
-                                }}
+                                onClick={() => void openLessonEditor(l)}
                                 className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-bold text-[#004389] hover:bg-blue-50"
                               >
                                 <Pencil className="h-3.5 w-3.5" />
-                                Sửa bài / Số lần &amp; Thời hạn
+                                {l.type === "youtube"
+                                  ? "Sửa Link, Mốc câu hỏi & Thời hạn"
+                                  : "Sửa bài / Số lần & Thời hạn"}
                               </button>
                               {l.type==="pptx"&&<button type="button" className="rounded-lg bg-blue-800 px-3 py-1 text-xs font-bold text-white" onClick={()=>setSlidePreview(l.id)}>Xem trước slide</button>}
                               <button
@@ -1417,17 +1518,19 @@ export function LecturerPortal({
               ))}
             </div>
 
-            {/* MODAL: EDIT START/END SCHEDULE & CLASS SCOPE FOR EXISTING VIDEO/LESSON */}
+            {/* MODAL: EDIT YOUTUBE LINK, QUESTION TIMESTAMPS, SCHEDULE & CLASS SCOPE */}
             {editingScheduleLesson && (
               <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-sm">
                 <form
                   onSubmit={handleSaveLessonSchedule}
-                  className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl"
+                  className="flex max-h-[90vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl"
                 >
-                  <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+                  <div className="flex items-center justify-between border-b border-slate-100 px-6 py-4">
                     <h4 className="flex items-center gap-2 text-base font-extrabold text-[#004389]">
                       <Pencil className="h-4 w-4 text-[#C8102E]" />
-                      Chỉnh sửa Bài giảng, Chương &amp; Thời hạn
+                      {editingScheduleLesson.type === "youtube"
+                        ? "Chỉnh sửa Link YouTube, Mốc câu hỏi & Thời hạn"
+                        : "Chỉnh sửa Bài giảng, Chương & Thời hạn"}
                     </h4>
                     <button
                       type="button"
@@ -1438,100 +1541,145 @@ export function LecturerPortal({
                     </button>
                   </div>
 
-                  <div className="mt-4 space-y-3">
-                    <div>
-                      <label className="mb-1 block text-xs font-bold text-slate-600">
-                        Tiêu đề bài giảng / video *
-                      </label>
-                      <input
-                        type="text"
-                        required
-                        value={editingScheduleLesson.title}
-                        onChange={(e) =>
-                          setEditingScheduleLesson({
-                            ...editingScheduleLesson,
-                            title: e.target.value,
-                          })
-                        }
-                        className="input-field text-xs font-bold"
-                      />
+                  <div className="flex-1 space-y-4 overflow-y-auto px-6 py-4">
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      <div>
+                        <label className="mb-1 block text-xs font-bold text-slate-600">
+                          Tiêu đề bài giảng / video *
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          value={editingScheduleLesson.title}
+                          onChange={(e) =>
+                            setEditingScheduleLesson({
+                              ...editingScheduleLesson,
+                              title: e.target.value,
+                            })
+                          }
+                          className="input-field text-xs font-bold"
+                        />
+                      </div>
+                      <div>
+                        <label className="mb-1 block text-xs font-bold text-slate-600">
+                          Thuộc Chương / Chủ đề *
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          list="ctump-chapters-datalist"
+                          value={editingScheduleLesson.chapter}
+                          onChange={(e) =>
+                            setEditingScheduleLesson({
+                              ...editingScheduleLesson,
+                              chapter: e.target.value,
+                            })
+                          }
+                          className="input-field text-xs"
+                        />
+                        <datalist id="ctump-chapters-datalist">
+                          {allChapterOptions.map((ch) => (
+                            <option key={ch} value={ch} />
+                          ))}
+                        </datalist>
+                      </div>
                     </div>
-                    <div>
-                      <label className="mb-1 block text-xs font-bold text-slate-600">
-                        Thuộc Chương / Chủ đề *
-                      </label>
-                      <input
-                        type="text"
-                        required
-                        list="ctump-chapters-datalist"
-                        value={editingScheduleLesson.chapter}
-                        onChange={(e) =>
-                          setEditingScheduleLesson({
-                            ...editingScheduleLesson,
-                            chapter: e.target.value,
-                          })
-                        }
-                        className="input-field text-xs"
-                      />
-                      <datalist id="ctump-chapters-datalist">
-                        {allChapterOptions.map((ch) => (
-                          <option key={ch} value={ch} />
-                        ))}
-                      </datalist>
-                    </div>
-                    <div>
-                      <label className="mb-1 block text-xs font-bold text-slate-600">
-                        Thời hạn bắt đầu (để trống nếu mở ngay)
-                      </label>
-                      <input
-                        type="datetime-local"
-                        value={editingScheduleLesson.availableFrom}
-                        onChange={(e) =>
-                          setEditingScheduleLesson({
-                            ...editingScheduleLesson,
-                            availableFrom: e.target.value,
-                          })
-                        }
-                        className="input-field text-xs"
-                      />
-                    </div>
-                    <div>
-                      <label className="mb-1 block text-xs font-bold text-slate-600">
-                        Thời hạn kết thúc / Hạn chót (để trống nếu không giới hạn)
-                      </label>
-                      <input
-                        type="datetime-local"
-                        value={editingScheduleLesson.availableUntil}
-                        onChange={(e) =>
-                          setEditingScheduleLesson({
-                            ...editingScheduleLesson,
-                            availableUntil: e.target.value,
-                          })
-                        }
-                        className="input-field text-xs"
-                      />
-                    </div>
-                    <div>
-                      <label className="mb-1 block text-xs font-bold text-slate-600">
-                        Phạm vi lớp được xem
-                      </label>
-                      <select
-                        value={editingScheduleLesson.targetClass}
-                        onChange={(e) =>
-                          setEditingScheduleLesson({
-                            ...editingScheduleLesson,
-                            targetClass: e.target.value,
-                          })
-                        }
-                        className="input-field text-xs"
-                      >
-                        <option value="all">Tất cả các lớp</option>
-                        {classes.map((c) => (
-                          <option key={c} value={c}>
-                            Chỉ riêng lớp {c}
-                          </option>
-                        ))}
-                      </select>
+
+                    {editingScheduleLesson.type === "youtube" && (
+                      <div className="grid gap-3 rounded-xl border border-red-100 bg-red-50/40 p-3.5 sm:grid-cols-12">
+                        <div className="sm:col-span-9">
+                          <label className="mb-1 block text-xs font-extrabold text-[#C8102E]">
+                            Đường link Video YouTube *
+                          </label>
+                          <input
+                            type="url"
+                            required
+                            value={editingScheduleLesson.youtubeUrl}
+                            onChange={(e) =>
+                              setEditingScheduleLesson({
+                                ...editingScheduleLesson,
+                                youtubeUrl: e.target.value,
+                              })
+                            }
+                            placeholder="https://youtu.be/..."
+                            className="input-field font-mono text-xs"
+                          />
+                        </div>
+                        <div className="sm:col-span-3">
+                          <label className="mb-1 block text-xs font-bold text-slate-600">
+                            Thời lượng ({formatSecMMSS(editingScheduleLesson.durationSeconds)})
+                          </label>
+                          <input
+                            type="number"
+                            min={0}
+                            value={editingScheduleLesson.durationSeconds}
+                            onChange={(e) =>
+                              setEditingScheduleLesson({
+                                ...editingScheduleLesson,
+                                durationSeconds: Math.max(0, Number(e.target.value) || 0),
+                              })
+                            }
+                            className="input-field font-mono text-xs"
+                          />
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="grid gap-3 sm:grid-cols-3">
+                      <div>
+                        <label className="mb-1 block text-xs font-bold text-slate-600">
+                          Thời hạn bắt đầu
+                        </label>
+                        <input
+                          type="datetime-local"
+                          value={editingScheduleLesson.availableFrom}
+                          onChange={(e) =>
+                            setEditingScheduleLesson({
+                              ...editingScheduleLesson,
+                              availableFrom: e.target.value,
+                            })
+                          }
+                          className="input-field text-xs"
+                        />
+                      </div>
+                      <div>
+                        <label className="mb-1 block text-xs font-bold text-slate-600">
+                          Thời hạn kết thúc / Hạn chót
+                        </label>
+                        <input
+                          type="datetime-local"
+                          value={editingScheduleLesson.availableUntil}
+                          onChange={(e) =>
+                            setEditingScheduleLesson({
+                              ...editingScheduleLesson,
+                              availableUntil: e.target.value,
+                            })
+                          }
+                          className="input-field text-xs"
+                        />
+                      </div>
+                      <div>
+                        <label className="mb-1 block text-xs font-bold text-slate-600">
+                          Phạm vi lớp được xem
+                        </label>
+                        <select
+                          value={editingScheduleLesson.targetClass}
+                          onChange={(e) =>
+                            setEditingScheduleLesson({
+                              ...editingScheduleLesson,
+                              targetClass: e.target.value,
+                            })
+                          }
+                          className="input-field text-xs"
+                        >
+                          <option value="all">Tất cả các lớp</option>
+                          {classes.map((c) => (
+                            <option key={c} value={c}>
+                              Chỉ riêng lớp {c}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
                     </div>
 
                     <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 p-3">
@@ -1572,11 +1720,235 @@ export function LecturerPortal({
                           </button>
                         ))}
                       </div>
-                      <p className="mt-1.5 text-[11px] text-emerald-800">
-                        Nhập 1, 2 hoặc bất kỳ số lượt nào (1–99). Nếu làm sai sinh viên có thể xem
-                        lại video từ đầu và làm lại; hệ thống luôn ghi nhận <strong>điểm cao nhất</strong>.
-                      </p>
                     </div>
+
+                    {/* CHECKPOINT TIMESTAMPS & QUESTIONS EDITOR FOR YOUTUBE VIDEOS */}
+                    {editingScheduleLesson.type === "youtube" && (
+                      <div className="space-y-3 rounded-xl border border-blue-200 bg-blue-50/40 p-4">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div>
+                            <h5 className="text-xs font-extrabold uppercase tracking-wider text-[#004389]">
+                              Bảng mốc dừng Video &amp; Câu hỏi ({editingScheduleLesson.questions.length} câu)
+                            </h5>
+                            <p className="text-[11px] text-slate-500">
+                              Chỉnh giây dừng, thời gian làm bài (5–10s) hoặc nội dung câu hỏi. Dữ
+                              liệu bài làm trước đó của sinh viên vẫn được bảo toàn.
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setEditingScheduleLesson((prev) =>
+                                prev
+                                  ? {
+                                      ...prev,
+                                      questionsEdited: true,
+                                      questions: [
+                                        ...prev.questions,
+                                        {
+                                          prompt: "",
+                                          options: ["", "", "", ""],
+                                          correctOptionIndex: 0,
+                                          explanation: "",
+                                          triggerTimeSeconds:
+                                            (prev.questions[prev.questions.length - 1]
+                                              ?.triggerTimeSeconds || 60) + 120,
+                                          timeLimitSeconds: 8,
+                                          points: 1,
+                                          penaltyPoints: 2,
+                                        },
+                                      ],
+                                    }
+                                  : prev
+                              )
+                            }
+                            className="inline-flex items-center gap-1 rounded-lg bg-[#004389] px-3 py-1.5 text-[11px] font-bold text-white hover:bg-blue-900"
+                          >
+                            <Plus className="h-3.5 w-3.5" />
+                            Thêm mốc câu hỏi
+                          </button>
+                        </div>
+
+                        {editingScheduleLesson.loadingQuestions ? (
+                          <p className="py-4 text-center text-xs text-slate-500">
+                            Đang tải danh sách mốc dừng &amp; câu hỏi...
+                          </p>
+                        ) : (
+                          <div className="space-y-2.5">
+                            {editingScheduleLesson.questions.map((q, qIdx) => (
+                              <div
+                                key={q.id || `new_${qIdx}`}
+                                className="rounded-xl border border-slate-200 bg-white p-3 text-xs"
+                              >
+                                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2">
+                                  <span className="font-extrabold text-[#004389]">
+                                    Câu {qIdx + 1} · Dừng tại{" "}
+                                    <span className="rounded bg-red-50 px-1.5 py-0.5 font-mono text-[#C8102E]">
+                                      {formatSecMMSS(q.triggerTimeSeconds)}
+                                    </span>
+                                  </span>
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <label className="flex items-center gap-1 text-[11px] font-bold text-slate-600">
+                                      Giây dừng:
+                                      <input
+                                        type="number"
+                                        min={3}
+                                        value={q.triggerTimeSeconds}
+                                        onChange={(e) => {
+                                          const val = Math.max(3, Number(e.target.value) || 3);
+                                          setEditingScheduleLesson((prev) =>
+                                            prev
+                                              ? {
+                                                  ...prev,
+                                                  questionsEdited: true,
+                                                  questions: prev.questions.map((item, idx) =>
+                                                    idx === qIdx
+                                                      ? { ...item, triggerTimeSeconds: val }
+                                                      : item
+                                                  ),
+                                                }
+                                              : prev
+                                          );
+                                        }}
+                                        className="w-20 rounded border border-slate-300 px-2 py-0.5 font-mono text-xs font-bold text-[#004389]"
+                                      />
+                                    </label>
+                                    <label className="flex items-center gap-1 text-[11px] font-bold text-slate-600">
+                                      Làm bài (s):
+                                      <input
+                                        type="number"
+                                        min={5}
+                                        max={60}
+                                        value={q.timeLimitSeconds}
+                                        onChange={(e) => {
+                                          const val = Math.max(
+                                            5,
+                                            Math.min(60, Number(e.target.value) || 8)
+                                          );
+                                          setEditingScheduleLesson((prev) =>
+                                            prev
+                                              ? {
+                                                  ...prev,
+                                                  questionsEdited: true,
+                                                  questions: prev.questions.map((item, idx) =>
+                                                    idx === qIdx
+                                                      ? { ...item, timeLimitSeconds: val }
+                                                      : item
+                                                  ),
+                                                }
+                                              : prev
+                                          );
+                                        }}
+                                        className="w-16 rounded border border-slate-300 px-2 py-0.5 font-mono text-xs font-bold text-emerald-700"
+                                      />
+                                    </label>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setEditingScheduleLesson((prev) =>
+                                          prev
+                                            ? {
+                                                ...prev,
+                                                questionsEdited: true,
+                                                questions: prev.questions.filter(
+                                                  (_, idx) => idx !== qIdx
+                                                ),
+                                              }
+                                            : prev
+                                        )
+                                      }
+                                      className="rounded p-1 text-slate-400 hover:bg-red-50 hover:text-[#C8102E]"
+                                      title="Xóa câu hỏi này"
+                                    >
+                                      <Trash2 className="h-3.5 w-3.5" />
+                                    </button>
+                                  </div>
+                                </div>
+
+                                <input
+                                  type="text"
+                                  value={q.prompt}
+                                  onChange={(e) => {
+                                    const val = e.target.value;
+                                    setEditingScheduleLesson((prev) =>
+                                      prev
+                                        ? {
+                                            ...prev,
+                                            questionsEdited: true,
+                                            questions: prev.questions.map((item, idx) =>
+                                              idx === qIdx ? { ...item, prompt: val } : item
+                                            ),
+                                          }
+                                        : prev
+                                    );
+                                  }}
+                                  placeholder="Nội dung câu hỏi..."
+                                  className="input-field mt-2 py-1.5 text-xs font-semibold"
+                                />
+
+                                <div className="mt-2 grid gap-1.5 sm:grid-cols-2">
+                                  {q.options.map((opt, oIdx) => (
+                                    <div key={oIdx} className="flex items-center gap-1.5">
+                                      <input
+                                        type="radio"
+                                        name={`edit_q_ans_${qIdx}`}
+                                        checked={q.correctOptionIndex === oIdx}
+                                        onChange={() =>
+                                          setEditingScheduleLesson((prev) =>
+                                            prev
+                                              ? {
+                                                  ...prev,
+                                                  questionsEdited: true,
+                                                  questions: prev.questions.map((item, idx) =>
+                                                    idx === qIdx
+                                                      ? { ...item, correctOptionIndex: oIdx }
+                                                      : item
+                                                  ),
+                                                }
+                                              : prev
+                                          )
+                                        }
+                                        className="accent-emerald-600"
+                                      />
+                                      <span className="font-bold text-[#004389]">
+                                        {"ABCD"[oIdx]}.
+                                      </span>
+                                      <input
+                                        type="text"
+                                        value={opt}
+                                        onChange={(e) => {
+                                          const val = e.target.value;
+                                          setEditingScheduleLesson((prev) =>
+                                            prev
+                                              ? {
+                                                  ...prev,
+                                                  questionsEdited: true,
+                                                  questions: prev.questions.map((item, idx) => {
+                                                    if (idx !== qIdx) return item;
+                                                    const nextOpts = [...item.options] as [
+                                                      string,
+                                                      string,
+                                                      string,
+                                                      string,
+                                                    ];
+                                                    nextOpts[oIdx] = val;
+                                                    return { ...item, options: nextOpts };
+                                                  }),
+                                                }
+                                              : prev
+                                          );
+                                        }}
+                                        className="input-field py-1 text-xs"
+                                      />
+                                    </div>
+                                  ))}
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
 
                     {scheduleErr && (
                       <div className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-bold text-[#C8102E]">
@@ -1585,7 +1957,7 @@ export function LecturerPortal({
                     )}
                   </div>
 
-                  <div className="mt-5 flex justify-end gap-2 border-t border-slate-100 pt-4">
+                  <div className="flex justify-end gap-2 border-t border-slate-100 px-6 py-4">
                     <button
                       type="button"
                       onClick={() => setEditingScheduleLesson(null)}
@@ -1595,7 +1967,7 @@ export function LecturerPortal({
                     </button>
                     <button type="submit" disabled={savingSchedule} className="btn-crimson">
                       <Save className="h-4 w-4" />
-                      {savingSchedule ? "Đang lưu..." : "Lưu thời hạn"}
+                      {savingSchedule ? "Đang lưu..." : "Lưu thay đổi"}
                     </button>
                   </div>
                 </form>

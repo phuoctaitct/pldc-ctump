@@ -1780,11 +1780,30 @@ export const db = {
         ]
       );
       if (questions) {
-        await pool.query("DELETE FROM questions WHERE lesson_id = $1", [lesson.id]);
+        // SAFE UPSERT: Preserve existing question IDs so student attempts (FK question_id) are NEVER cascade-deleted!
+        const keepIds = questions.map((q) => q.id).filter(Boolean);
+        if (keepIds.length > 0) {
+          await pool.query(
+            "DELETE FROM questions WHERE lesson_id = $1 AND NOT (id = ANY($2::text[]))",
+            [lesson.id, keepIds]
+          );
+        } else {
+          await pool.query("DELETE FROM questions WHERE lesson_id = $1", [lesson.id]);
+        }
         for (const q of questions) {
           await pool.query(
             `INSERT INTO questions (id, lesson_id, order_index, prompt, options, correct_option_index, explanation, trigger_time_seconds, time_limit_seconds, points, penalty_points)
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+             ON CONFLICT (id) DO UPDATE SET
+               order_index = EXCLUDED.order_index,
+               prompt = EXCLUDED.prompt,
+               options = EXCLUDED.options,
+               correct_option_index = EXCLUDED.correct_option_index,
+               explanation = EXCLUDED.explanation,
+               trigger_time_seconds = EXCLUDED.trigger_time_seconds,
+               time_limit_seconds = EXCLUDED.time_limit_seconds,
+               points = EXCLUDED.points,
+               penalty_points = EXCLUDED.penalty_points`,
             [
               q.id,
               q.lessonId,

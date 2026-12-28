@@ -399,6 +399,10 @@ export async function PUT(
         body.description !== undefined ? String(body.description).trim() : existing.description,
       youtubeUrl,
       youtubeId,
+      durationSeconds:
+        body.durationSeconds !== undefined
+          ? Math.max(0, Math.floor(Number(body.durationSeconds) || 0))
+          : existing.durationSeconds,
       attendancePoints:
         body.attendancePoints !== undefined
           ? Number(body.attendancePoints)
