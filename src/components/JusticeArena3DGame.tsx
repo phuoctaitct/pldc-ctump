@@ -3,9 +3,11 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Award,
+  BookOpen,
   CheckCircle2,
   ExternalLink,
   Gamepad2,
+  Layers,
   Maximize2,
   Minimize2,
   Monitor,
@@ -47,6 +49,31 @@ interface RoomSummary {
   expiresAt: string;
 }
 
+interface PackCatalogItem {
+  id: string;
+  name: string;
+  shortName: string;
+  description: string;
+  badge: string;
+  count: number;
+}
+
+interface SessionPresetItem {
+  id: string;
+  name: string;
+  subtitle: string;
+  cfg: {
+    mode: string;
+    answerMode: string;
+    rounds: number;
+    qPerMatch: number;
+    skills: boolean;
+    explainEach: boolean;
+    shortAnim: boolean;
+  };
+  recommendedPack?: string;
+}
+
 interface MyProfile {
   id: string;
   role: "lecturer" | "student";
@@ -60,8 +87,106 @@ interface MyProfile {
 interface CohortOption {
   name: string;
   label: string;
-  groupCount?: number;
 }
+
+const DEFAULT_PACKS: PackCatalogItem[] = [
+  {
+    id: "ctump_all",
+    name: "Toàn học phần CTUMP 2026 (Chương 1–4)",
+    shortName: "Toàn học phần (166 câu)",
+    description: "166 câu chuẩn 15 bài giảng chính thức (Chương 1, 2, 3, 4).",
+    badge: "Chuẩn CTUMP 2026",
+    count: 166,
+  },
+  {
+    id: "ctump_c1_c2",
+    name: "Ôn tập Chương 1 & Chương 2 (Giữa kỳ)",
+    shortName: "Ôn tập C1 & C2 (86 câu)",
+    description: "86 câu Chương 1 và 5 ngành luật Chương 2.",
+    badge: "Ôn tập C1–C2",
+    count: 86,
+  },
+  {
+    id: "ctump_c1",
+    name: "Buổi chuyên đề Chương 1 — Nhà nước & Pháp luật",
+    shortName: "Chương 1 (36 câu)",
+    description: "Nguồn gốc Mác – Lênin, CQĐP 2 cấp, Luật VBQPPL 2025, QPPL, QHPL.",
+    badge: "Chương 1",
+    count: 36,
+  },
+  {
+    id: "ctump_c2",
+    name: "Buổi chuyên đề Chương 2 — 5 Ngành luật cơ bản",
+    shortName: "Chương 2 (50 câu)",
+    description: "Hiến pháp, Dân sự, Hình sự (BLHS 2026), HN&GĐ và Lao động.",
+    badge: "Chương 2",
+    count: 50,
+  },
+  {
+    id: "ctump_c3",
+    name: "Buổi chuyên đề Chương 3 — Phòng, chống Tham nhũng, Tiêu cực",
+    shortName: "Chương 3 (32 câu)",
+    description: "Luật PCTN 2018 & 132/2025, 12+3 hành vi, Klitgaard, y tế liêm chính.",
+    badge: "Chương 3",
+    count: 32,
+  },
+  {
+    id: "ctump_c4",
+    name: "Buổi chuyên đề Chương 4 — 5 Đạo luật Y Dược CTUMP",
+    shortName: "Chương 4 Y Dược (48 câu)",
+    description: "Luật KCB 2023, BHYT 51/2024, Hiến ghép mô tạng, Dược 44/2024, Đấu thầu 90/2025.",
+    badge: "Chương 4 · Y Dược",
+    count: 48,
+  },
+  {
+    id: "ctump_medical",
+    name: "Chuyên đề Lâm sàng, Y đức & Rủi ro Nghề nghiệp",
+    shortName: "Tình huống Y tế (98 câu)",
+    description: "Tình huống bệnh viện, nhà thuốc, phòng xét nghiệm xuyên suốt 4 chương.",
+    badge: "Lâm sàng & Y đức",
+    count: 98,
+  },
+];
+
+const DEFAULT_PRESETS: SessionPresetItem[] = [
+  {
+    id: "classic_duel",
+    name: "⚔️ Đối kháng Kinh điển (30 phút)",
+    subtitle: "Thách đấu tự do · Thương lượng cược · Bật kỹ năng nhân vật",
+    cfg: { mode: "free", answerMode: "leader", rounds: 3, qPerMatch: 6, skills: true, explainEach: true, shortAnim: false },
+  },
+  {
+    id: "quick_warmup",
+    name: "⚡ Khởi động Đầu giờ (15 phút)",
+    subtitle: "Ghép cặp nhanh · Biểu quyết đa số · Hoạt ảnh gọn · Kiểm tra tự học",
+    cfg: { mode: "battle", answerMode: "vote", rounds: 2, qPerMatch: 4, skills: false, explainEach: true, shortAnim: true },
+  },
+  {
+    id: "hunt_champion",
+    name: "👑 Săn Nhà Vô Địch (25 phút)",
+    subtitle: "Các nhóm tranh quyền thách đấu đội hạng #1 · Kỹ năng chiến thuật",
+    cfg: { mode: "champion", answerMode: "leader", rounds: 3, qPerMatch: 6, skills: true, explainEach: true, shortAnim: false },
+  },
+  {
+    id: "justice_cup",
+    name: "🏆 Tranh Cúp Công Lý (40 phút)",
+    subtitle: "Vòng loại tính điểm → Bán kết & Chung kết loại trực tiếp",
+    cfg: { mode: "cup", answerMode: "leader", rounds: 3, qPerMatch: 6, skills: true, explainEach: false, shortAnim: false },
+  },
+  {
+    id: "team_rotation",
+    name: "🤝 Liên Minh Luân Phiên (30 phút)",
+    subtitle: "Hệ thống ghép cặp · Luân phiên từng sinh viên trả lời (100% SV tham gia)",
+    cfg: { mode: "alliance", answerMode: "rotate", rounds: 3, qPerMatch: 6, skills: true, explainEach: true, shortAnim: false },
+  },
+  {
+    id: "clinical_deep",
+    name: "🩺 Chuyên đề Lâm sàng & Y đức (25 phút)",
+    subtitle: "Tình huống bệnh viện · Biểu quyết nhóm · Giải thích điều luật chi tiết",
+    cfg: { mode: "battle", answerMode: "vote", rounds: 2, qPerMatch: 6, skills: true, explainEach: true, shortAnim: false },
+    recommendedPack: "ctump_medical",
+  },
+];
 
 interface JusticeArena3DGameProps {
   role: "lecturer" | "student";
@@ -82,19 +207,27 @@ export function JusticeArena3DGame({
 
   const [loading, setLoading] = useState(true);
   const [rooms, setRooms] = useState<RoomSummary[]>([]);
+  const [packs, setPacks] = useState<PackCatalogItem[]>(DEFAULT_PACKS);
+  const [presets, setPresets] = useState<SessionPresetItem[]>(DEFAULT_PRESETS);
   const [activeRoomCode, setActiveRoomCode] = useState<string>(
     initialRoomCode.trim().toUpperCase()
   );
   const [myProfile, setMyProfile] = useState<MyProfile | null>(null);
   const [manualCode, setManualCode] = useState(initialRoomCode.trim().toUpperCase());
 
-  // Create live room controls (Lecturer)
+  // Session preset & question pack builder (used for BOTH live room creation AND demo playtest!)
+  const [selectedPresetId, setSelectedPresetId] = useState<string>("classic_duel");
+  const [selectedPackId, setSelectedPackId] = useState<string>("ctump_all");
   const [cohorts, setCohorts] = useState<CohortOption[]>([]);
   const [selectedCohort, setSelectedCohort] = useState<string>("245311A");
   const [teamsCount, setTeamsCount] = useState<number>(10);
   const [roundsCount, setRoundsCount] = useState<number>(3);
+  const [qPerMatch, setQPerMatch] = useState<number>(6);
   const [gameMode, setGameMode] = useState<string>("free");
   const [answerMode, setAnswerMode] = useState<string>("leader");
+  const [skillsOn, setSkillsOn] = useState<boolean>(true);
+  const [explainEach, setExplainEach] = useState<boolean>(true);
+  const [shortAnim, setShortAnim] = useState<boolean>(false);
   const [creating, setCreating] = useState(false);
 
   // Award winning teams → Attendance + Google Sheet
@@ -103,6 +236,20 @@ export function JusticeArena3DGame({
   const [awarding, setAwarding] = useState(false);
   const [notice, setNotice] = useState<{ type: "ok" | "err"; text: string } | null>(null);
 
+  const applyPreset = (preset: SessionPresetItem) => {
+    setSelectedPresetId(preset.id);
+    setGameMode(preset.cfg.mode);
+    setAnswerMode(preset.cfg.answerMode);
+    setRoundsCount(preset.cfg.rounds);
+    setQPerMatch(preset.cfg.qPerMatch);
+    setSkillsOn(preset.cfg.skills);
+    setExplainEach(preset.cfg.explainEach);
+    setShortAnim(preset.cfg.shortAnim);
+    if (preset.recommendedPack) {
+      setSelectedPackId(preset.recommendedPack);
+    }
+  };
+
   const fetchDiscovery = useCallback(async () => {
     try {
       const res = await fetch("/api/justice-arena", { cache: "no-store" });
@@ -110,6 +257,8 @@ export function JusticeArena3DGame({
       const data = await res.json();
       const list: RoomSummary[] = data.rooms || [];
       setRooms(list);
+      if (Array.isArray(data.packs) && data.packs.length > 0) setPacks(data.packs);
+      if (Array.isArray(data.presets) && data.presets.length > 0) setPresets(data.presets);
       if (data.myProfile) setMyProfile(data.myProfile);
       setActiveRoomCode((prev) => {
         if (prev && list.some((r) => r.roomCode === prev)) return prev;
@@ -154,7 +303,6 @@ export function JusticeArena3DGame({
       .catch(() => {});
   }, [role, classes]);
 
-  // Close fullscreen on Escape
   useEffect(() => {
     if (!fullscreen) return;
     const onKey = (e: KeyboardEvent) => {
@@ -169,6 +317,11 @@ export function JusticeArena3DGame({
     [rooms, activeRoomCode]
   );
 
+  const selectedPack = useMemo(
+    () => packs.find((p) => p.id === selectedPackId) || packs[0],
+    [packs, selectedPackId]
+  );
+
   const handleCreateRoom = async () => {
     setCreating(true);
     setNotice(null);
@@ -181,8 +334,14 @@ export function JusticeArena3DGame({
           cohort: selectedCohort || "245311A",
           teams: teamsCount,
           rounds: roundsCount,
+          qPerMatch,
           mode: gameMode,
           answerMode,
+          skills: skillsOn,
+          explainEach,
+          shortAnim,
+          packId: selectedPackId,
+          presetId: selectedPresetId,
         }),
       });
       const data = await res.json();
@@ -195,7 +354,7 @@ export function JusticeArena3DGame({
       setViewMode("live");
       setNotice({
         type: "ok",
-        text: `Đã mở phòng Đấu trường Công lý 3D mã ${data.roomCode} (${teamsCount} nhóm · ${selectedCohort}). Bấm "Mở Máy chiếu 3D" để chiếu lên bảng!`,
+        text: `Đã mở phòng Đấu trường Công lý 3D mã ${data.roomCode} (${teamsCount} nhóm · ${selectedCohort} · ${selectedPack?.shortName}). Bấm "Mở Máy chiếu 3D" để chiếu lên bảng!`,
       });
       await fetchDiscovery();
     } catch {
@@ -268,14 +427,16 @@ export function JusticeArena3DGame({
 
   const iframeSrc = useMemo(() => {
     if (viewMode === "demo") {
-      return "/games/dau-truong-cong-ly-3d/index.html?lms=demo";
+      return `/games/dau-truong-cong-ly-3d/index.html?lms=demo&pack=${encodeURIComponent(
+        selectedPackId
+      )}&preset=${encodeURIComponent(selectedPresetId)}`;
     }
     if (!activeRoomCode) return "";
     const seat = role === "lecturer" ? lecturerSeat : "student";
     return `/games/dau-truong-cong-ly-3d/index.html?lms=live&seat=${seat}&room=${encodeURIComponent(
       activeRoomCode
     )}`;
-  }, [viewMode, activeRoomCode, role, lecturerSeat]);
+  }, [viewMode, activeRoomCode, role, lecturerSeat, selectedPackId, selectedPresetId]);
 
   const projectorTabUrl = activeRoomCode
     ? `/games/dau-truong-cong-ly-3d/index.html?lms=live&seat=screen&room=${encodeURIComponent(
@@ -292,19 +453,20 @@ export function JusticeArena3DGame({
             <div className="flex flex-wrap items-center gap-2">
               <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-400/20 px-3 py-1 text-xs font-extrabold text-amber-200 ring-1 ring-amber-300/40">
                 <Swords className="h-3.5 w-3.5" />
-                ĐẤU TRƯỜNG CÔNG LÝ 3D · THREE.JS + BLOOM
+                ĐẤU TRƯỜNG CÔNG LÝ 3D · CHUẨN GIÁO TRÌNH CTUMP 2026
               </span>
               <span className="inline-flex items-center gap-1 rounded-full bg-white/10 px-2.5 py-1 text-[11px] font-bold text-blue-100">
                 <ShieldCheck className="h-3.5 w-3.5 text-emerald-300" />
-                10 Nhân vật 3D · Vật phẩm bay · 124 câu mẫu + Import Excel/Word
+                166 câu bám sát 15 bài giảng (Chương 1–4) · 6 kịch bản buổi đấu · 10 nhân vật 3D
               </span>
             </div>
             <h3 className="text-xl font-extrabold tracking-tight sm:text-2xl">
-              Đấu Trường Công Lý 3D — Đối Kháng Theo Nhóm
+              Đấu Trường Công Lý 3D — Đối Kháng Theo Nhóm &amp; Chuyên Đề Y Dược
             </h3>
             <p className="max-w-3xl text-xs text-blue-100/90 sm:text-sm">
-              Các nhóm chọn chiến binh công lý 3D, thách đấu, đặt cược điểm, trả lời câu hỏi Pháp
-              luật đại cương, giành dụng cụ pháp lý và xuất báo cáo Excel 7 trang tính.
+              Chọn 1 trong 6 kịch bản buổi đấu (Khởi động 15p, Đối kháng, Săn Vô Địch, Tranh Cúp,
+              Liên Minh Luân Phiên, Lâm sàng &amp; Y đức) và 7 bộ câu hỏi chuẩn 15 bài giảng CTUMP
+              2026 (hoặc nạp thêm từ Excel/Word).
             </p>
           </div>
 
@@ -350,11 +512,113 @@ export function JusticeArena3DGame({
         </div>
       )}
 
+      {/* DEMO MODE PACK & PRESET BAR (for both Lecturer and Student when in Demo mode) */}
+      {viewMode === "demo" && (
+        <div className="card-surface space-y-3 p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs font-extrabold text-[#004389]">
+              <BookOpen className="h-4 w-4 text-[#C8102E]" />
+              Chọn chủ đề câu hỏi &amp; kịch bản chơi thử 3D (bám sát 15 bài giảng CTUMP 2026)
+            </div>
+            <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-extrabold text-amber-900">
+              Đang nạp: {selectedPack?.shortName}
+            </span>
+          </div>
+          <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+            {packs.slice(0, 7).map((pk) => (
+              <button
+                key={pk.id}
+                type="button"
+                onClick={() => setSelectedPackId(pk.id)}
+                className={`rounded-xl border p-2.5 text-left transition ${
+                  selectedPackId === pk.id
+                    ? "border-[#004389] bg-blue-50 ring-2 ring-[#004389]/20"
+                    : "border-slate-200 bg-white hover:border-blue-200"
+                }`}
+              >
+                <div className="flex items-center justify-between gap-1">
+                  <span className="rounded bg-[#004389]/10 px-1.5 py-0.5 text-[10px] font-extrabold text-[#004389]">
+                    {pk.badge}
+                  </span>
+                  <span className="text-[10px] font-bold text-slate-500">{pk.count} câu</span>
+                </div>
+                <p className="mt-1 line-clamp-1 text-xs font-extrabold text-slate-800">{pk.name}</p>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* LIVE CLASSROOM CONTROL BAR — LECTURER */}
       {role === "lecturer" && viewMode === "live" && (
         <div className="card-surface space-y-4 p-4 sm:p-5">
-          <div className="flex flex-wrap items-end justify-between gap-3">
-            <div className="grid flex-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
+          {/* 1. 6 KỊCH BẢN BUỔI ĐẤU ĐA DẠNG (1-CLICK PRESETS) */}
+          <div className="space-y-2">
+            <div className="flex items-center gap-2 text-xs font-extrabold uppercase tracking-wider text-[#004389]">
+              <Layers className="h-4 w-4 text-[#C8102E]" />
+              Bước 1 · Chọn Kịch Bản Buổi Đấu (6 hình thức thi đấu trên lớp)
+            </div>
+            <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+              {presets.map((pr) => (
+                <button
+                  key={pr.id}
+                  type="button"
+                  onClick={() => applyPreset(pr)}
+                  className={`rounded-2xl border p-3 text-left transition ${
+                    selectedPresetId === pr.id
+                      ? "border-[#C8102E] bg-red-50/70 shadow-sm ring-2 ring-[#C8102E]/20"
+                      : "border-slate-200 bg-white hover:border-slate-300"
+                  }`}
+                >
+                  <p className="text-xs font-extrabold text-slate-900">{pr.name}</p>
+                  <p className="mt-0.5 text-[11px] text-slate-500">{pr.subtitle}</p>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* 2. CHỌN BỘ CÂU HỎI CHUẨN GIÁO TRÌNH CTUMP 2026 */}
+          <div className="space-y-2 border-t border-slate-100 pt-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs font-extrabold uppercase tracking-wider text-[#004389]">
+                <BookOpen className="h-4 w-4 text-[#C8102E]" />
+                Bước 2 · Chọn Bộ Câu Hỏi Chuẩn Giáo Trình CTUMP 2026 (15 bài giảng)
+              </div>
+              {selectedPack && (
+                <span className="text-xs font-bold text-slate-600">
+                  {selectedPack.description}
+                </span>
+              )}
+            </div>
+            <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+              {packs.map((pk) => (
+                <button
+                  key={pk.id}
+                  type="button"
+                  onClick={() => setSelectedPackId(pk.id)}
+                  className={`rounded-xl border p-2.5 text-left transition ${
+                    selectedPackId === pk.id
+                      ? "border-[#004389] bg-blue-50 ring-2 ring-[#004389]/20"
+                      : "border-slate-200 bg-white hover:border-blue-200"
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="rounded bg-[#004389]/10 px-1.5 py-0.5 text-[10px] font-extrabold text-[#004389]">
+                      {pk.badge}
+                    </span>
+                    <span className="text-[11px] font-extrabold text-[#C8102E]">{pk.count} câu</span>
+                  </div>
+                  <p className="mt-1 line-clamp-1 text-xs font-extrabold text-slate-800">
+                    {pk.shortName}
+                  </p>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* 3. TÙY CHỈNH LỚP & TẠO PHÒNG */}
+          <div className="flex flex-wrap items-end justify-between gap-3 border-t border-slate-100 pt-3">
+            <div className="grid flex-1 gap-3 sm:grid-cols-3 lg:grid-cols-6">
               <label className="block">
                 <span className="text-[11px] font-bold uppercase text-slate-500">
                   Lớp / Khối gộp
@@ -411,6 +675,22 @@ export function JusticeArena3DGame({
 
               <label className="block">
                 <span className="text-[11px] font-bold uppercase text-slate-500">
+                  Câu / trận
+                </span>
+                <input
+                  type="number"
+                  min={2}
+                  max={12}
+                  value={qPerMatch}
+                  onChange={(e) =>
+                    setQPerMatch(Math.max(2, Math.min(12, Number(e.target.value) || 6)))
+                  }
+                  className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-800"
+                />
+              </label>
+
+              <label className="block">
+                <span className="text-[11px] font-bold uppercase text-slate-500">
                   Thể thức
                 </span>
                 <select
@@ -422,7 +702,7 @@ export function JusticeArena3DGame({
                   <option value="battle">Đối kháng ghép cặp</option>
                   <option value="champion">Săn nhà vô địch</option>
                   <option value="cup">Tranh cúp công lý</option>
-                  <option value="alliance">Liên minh theo chủ đề</option>
+                  <option value="alliance">Liên minh chủ đề</option>
                 </select>
               </label>
 
@@ -435,9 +715,9 @@ export function JusticeArena3DGame({
                   onChange={(e) => setAnswerMode(e.target.value)}
                   className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-800"
                 >
-                  <option value="leader">Trưởng nhóm chốt đáp án</option>
-                  <option value="vote">Biểu quyết đa số thành viên</option>
-                  <option value="rotate">Luân phiên từng thành viên</option>
+                  <option value="leader">Trưởng nhóm chốt</option>
+                  <option value="vote">Biểu quyết đa số</option>
+                  <option value="rotate">Luân phiên từng SV</option>
                 </select>
               </label>
             </div>
@@ -449,8 +729,38 @@ export function JusticeArena3DGame({
               className="btn-crimson shrink-0 py-2.5 text-xs"
             >
               <Plus className="h-4 w-4" />
-              {creating ? "Đang tạo phòng..." : "Tạo phòng Đấu trường 3D mới"}
+              {creating ? "Đang tạo phòng..." : "Mở phòng Đấu trường 3D"}
             </button>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-4 text-xs font-semibold text-slate-600">
+            <label className="inline-flex cursor-pointer items-center gap-1.5">
+              <input
+                type="checkbox"
+                checked={skillsOn}
+                onChange={(e) => setSkillsOn(e.target.checked)}
+                className="rounded border-slate-300"
+              />
+              Bật kỹ năng chiến thuật nhân vật
+            </label>
+            <label className="inline-flex cursor-pointer items-center gap-1.5">
+              <input
+                type="checkbox"
+                checked={explainEach}
+                onChange={(e) => setExplainEach(e.target.checked)}
+                className="rounded border-slate-300"
+              />
+              Hiện giải thích &amp; điều luật sau mỗi câu
+            </label>
+            <label className="inline-flex cursor-pointer items-center gap-1.5">
+              <input
+                type="checkbox"
+                checked={shortAnim}
+                onChange={(e) => setShortAnim(e.target.checked)}
+                className="rounded border-slate-300"
+              />
+              Hoạt ảnh nhanh (tiết kiệm thời gian)
+            </label>
           </div>
 
           {/* Active rooms list + Seat switcher + Projector launcher */}
@@ -474,7 +784,8 @@ export function JusticeArena3DGame({
                     >
                       <span className="font-mono font-extrabold">{r.roomCode}</span>
                       <span className="text-[11px] font-semibold text-slate-500">
-                        · {r.cohort} · {r.memberCount} SV · Lượt {r.round}/{r.rounds}
+                        · {r.cohort} · {r.questionCount} câu · {r.memberCount} SV · Lượt {r.round}/
+                        {r.rounds}
                       </span>
                     </button>
                     <button
@@ -627,7 +938,7 @@ export function JusticeArena3DGame({
               <p className="mt-0.5 text-xs text-slate-500">
                 {rooms.length > 0
                   ? "Bấm chọn phòng bên dưới (hoặc nhập mã phòng giảng viên chiếu trên bảng). Họ tên, MSSV và Nhóm được tự động điền sẵn."
-                  : "Khi giảng viên mở phòng trên lớp, phòng sẽ tự hiện tại đây — hoặc bấm \"Bản Chơi Thử 3D\" ở trên để tự luyện ngay!"}
+                  : 'Khi giảng viên mở phòng trên lớp, phòng sẽ tự hiện tại đây — hoặc bấm "Bản Chơi Thử 3D" ở trên để tự luyện ngay theo từng chương!'}
               </p>
             </div>
 
@@ -679,8 +990,8 @@ export function JusticeArena3DGame({
                   }`}
                 >
                   <Sparkles className="h-3.5 w-3.5" />
-                  Mã phòng {r.roomCode} · {r.cohort} · {r.memberCount} SV · Lượt {r.round}/
-                  {r.rounds}
+                  Mã phòng {r.roomCode} · {r.cohort} · {r.questionCount} câu · {r.memberCount} SV ·
+                  Lượt {r.round}/{r.rounds}
                 </button>
               ))}
             </div>
@@ -702,7 +1013,7 @@ export function JusticeArena3DGame({
               <Swords className="h-4 w-4 text-amber-400" />
               <span>
                 {viewMode === "demo"
-                  ? "Đấu trường Công lý 3D — Chế độ Chơi thử tại chỗ (Giảng viên / Máy chiếu / Sinh viên)"
+                  ? `Đấu trường Công lý 3D — Chơi thử tại chỗ (${selectedPack?.shortName})`
                   : `Đấu trường Công lý 3D — Phòng trực tuyến ${activeRoomCode} (${
                       role === "lecturer"
                         ? lecturerSeat === "screen"
@@ -749,7 +1060,9 @@ export function JusticeArena3DGame({
             src={iframeSrc}
             title="Đấu trường Công lý 3D"
             className={
-              fullscreen ? "w-full flex-1 border-0 bg-[#0b1322]" : "h-[78vh] min-h-[640px] w-full border-0 bg-[#0b1322]"
+              fullscreen
+                ? "w-full flex-1 border-0 bg-[#0b1322]"
+                : "h-[78vh] min-h-[640px] w-full border-0 bg-[#0b1322]"
             }
             allow="fullscreen"
           />
@@ -768,8 +1081,8 @@ export function JusticeArena3DGame({
           </h4>
           <p className="max-w-md text-xs text-slate-500">
             {role === "lecturer"
-              ? 'Bấm "Tạo phòng Đấu trường 3D mới" ở thanh trên để mở phòng thi đấu cho cả lớp (nhiều điện thoại cùng tham gia), hoặc chuyển sang Bản Chơi Thử 3D để thử trước 10 nhân vật & hiệu ứng 3D.'
-              : 'Khi giảng viên mở phòng trên lớp, phòng sẽ xuất hiện tại đây. Trong lúc chờ, bạn có thể bấm nút bên dưới để trải nghiệm Bản Chơi Thử 3D ngay!'}
+              ? 'Chọn Kịch bản buổi đấu & Bộ câu hỏi ở trên rồi bấm "Mở phòng Đấu trường 3D", hoặc chuyển sang Bản Chơi Thử 3D để thử trước.'
+              : 'Khi giảng viên mở phòng trên lớp, phòng sẽ xuất hiện tại đây. Trong lúc chờ, bạn có thể bấm nút bên dưới để tự luyện trên Bản Chơi Thử 3D theo từng chương!'}
           </p>
           <div className="flex flex-wrap justify-center gap-2 pt-1">
             {role === "lecturer" && (
@@ -780,7 +1093,7 @@ export function JusticeArena3DGame({
                 className="btn-crimson py-2.5 text-xs"
               >
                 <Plus className="h-4 w-4" />
-                Tạo phòng Đấu trường 3D ngay ({teamsCount} nhóm)
+                Mở phòng Đấu trường 3D ngay ({selectedPack?.shortName})
               </button>
             )}
             <button

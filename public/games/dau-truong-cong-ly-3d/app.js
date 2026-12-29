@@ -6,8 +6,13 @@
 (function () {
   'use strict';
   const E = window.JAEngine;
-  const SAMPLE = window.JA_SAMPLE_QUESTIONS || [];
+  const CTUMP_PACKS = window.JA_CTUMP_PACKS || null;
   const URL_Q = new URLSearchParams(location.search);
+  const DEMO_PACK_ID = URL_Q.get('pack') || 'ctump_all';
+  const DEMO_PRESET_ID = URL_Q.get('preset') || 'classic_duel';
+  const SAMPLE = (DEMO_PACK_ID !== 'sample_original' && CTUMP_PACKS && CTUMP_PACKS.getPack)
+    ? CTUMP_PACKS.getPack(DEMO_PACK_ID).questions
+    : (window.JA_SAMPLE_QUESTIONS || []);
   const LMS_LIVE = URL_Q.get('lms') === 'live' && !!URL_Q.get('room');
   const NET = !!window.JA_SERVER || LMS_LIVE;
   let lmsProfile = null;
@@ -90,7 +95,10 @@
       view = E.viewFor(this.s, { role: actor.role === 'teacher' ? 'teacher' : 'viewer', memberId: actor.memberId, now: Date.now() });
     },
     newRoom(cfg) {
-      this.s = E.createState(cfg || {}, Date.now());
+      const presetCfg = (CTUMP_PACKS && CTUMP_PACKS.getPreset && DEMO_PRESET_ID)
+        ? (CTUMP_PACKS.getPreset(DEMO_PRESET_ID).cfg || {})
+        : {};
+      this.s = E.createState(Object.assign({}, presetCfg, cfg || {}), Date.now());
       const mine = LS.get('myBank', null), onlyMine = mine && mine.length && LS.get('myBankMode', '') === 'replace';
       E.dispatch(this.s, { type: 'importQuestions', questions: onlyMine ? mine : SAMPLE, replace: true }, { role: 'teacher' }, Date.now());
       if (mine && mine.length && !onlyMine) E.dispatch(this.s, { type: 'importQuestions', questions: mine }, { role: 'teacher' }, Date.now());

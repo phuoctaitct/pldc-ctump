@@ -36,6 +36,7 @@ import {CourseVideo} from "./CourseVideo";
 import LawRoom from "./LawRoom";
 import { ClassroomGameStudent } from "./ClassroomGameStudent";
 import { JusticeArena3DGame } from "./JusticeArena3DGame";
+import { ReviewBankCh1Ch2 } from "./ReviewBankCh1Ch2";
 import { ExamStudentRunner } from "./ExamStudentRunner";
 import { ClassroomChatPanel } from "./ClassroomChatPanel";
 import { StudentGroupPanel } from "./StudentGroupPanel";
@@ -63,6 +64,7 @@ type StudentView =
   | "lessons_pptx"
   | "classroom_games"
   | "justice_arena_3d"
+  | "review_ch1_ch2"
   | "online_exam"
   | "student_groups"
   | "attendance"
@@ -340,11 +342,21 @@ export function StudentPortal({
         {
           id: "justice_arena_3d",
           label: "Đấu trường Công lý 3D (Đối kháng nhóm)",
-          description: "Vào phòng đối kháng 3D theo nhóm bằng điện thoại hoặc chơi thử với 9 nhóm mô phỏng",
+          description: "Vào phòng đối kháng 3D theo nhóm (166 câu chuẩn CTUMP 2026) hoặc chơi thử 9 nhóm mô phỏng",
           icon: <Swords className="h-4 w-4" />,
           onSelect: () => {
             setSelectedLessonId(null);
             setActiveView("justice_arena_3d");
+          },
+        },
+        {
+          id: "review_ch1_ch2",
+          label: "Ôn tập 100 câu Chương 1 & 2 (TN + Điền từ)",
+          description: "70 trắc nghiệm + 30 điền từ đúng giáo trình 2026, thi thử chấm điểm tự động",
+          icon: <BookOpen className="h-4 w-4" />,
+          onSelect: () => {
+            setSelectedLessonId(null);
+            setActiveView("review_ch1_ch2");
           },
         },
         {
@@ -906,6 +918,9 @@ export function StudentPortal({
                 onRewardSaved={() => void fetchLessons()}
               />
             )}
+
+            {/* VIEW: REVIEW 100 QUESTIONS CH1 & CH2 */}
+            {activeView === "review_ch1_ch2" && <ReviewBankCh1Ch2 role="student" />}
 
             {/* VIEW: OFFLINE CLASSROOM GAMES */}
             {activeView === "classroom_games" && (<><LawRoom refresh={()=>void fetchLessons()} />

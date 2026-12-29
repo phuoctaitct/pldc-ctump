@@ -6,11 +6,37 @@ import { pushAttendanceToGoogleSheet } from "@/lib/google-sheet";
 
 const require = createRequire(import.meta.url);
 
-// Load pure-JS UMD engine & 124 sample questions on server
+// Load pure-JS UMD engine, 124 sample questions & 166 official CTUMP 2026 curriculum questions
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const JAEngine: any = require("@/lib/justice-arena/engine.cjs");
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const JA_SAMPLE_QUESTIONS: any[] = require("@/lib/justice-arena/questions-mau.cjs");
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const JA_CTUMP_PACKS: any = require("@/lib/justice-arena/ctump-packs.cjs");
+
+function getPackCatalog() {
+  const ctump = (JA_CTUMP_PACKS.PACKS || []).map(
+    (p: { id: string; name: string; shortName: string; description: string; badge: string; questions: unknown[] }) => ({
+      id: p.id,
+      name: p.name,
+      shortName: p.shortName,
+      description: p.description,
+      badge: p.badge,
+      count: Array.isArray(p.questions) ? p.questions.length : 0,
+    })
+  );
+  return [
+    ...ctump,
+    {
+      id: "sample_original",
+      name: "Bộ 124 câu mẫu nguyên bản (bản chơi thử gốc)",
+      shortName: "Bộ mẫu gốc (124 câu)",
+      description: "124 câu hỏi mẫu đi kèm gói Đấu trường Công lý 3D ban đầu.",
+      badge: "Mẫu gốc",
+      count: JA_SAMPLE_QUESTIONS.length,
+    },
+  ];
+}
 
 const USE_PG = Boolean(DATABASE_CONNECTION_URL);
 
@@ -364,6 +390,8 @@ export async function GET(request: Request) {
       activeRoom,
       rooms: summaries,
       myProfile,
+      packs: getPackCatalog(),
+      presets: JA_CTUMP_PACKS.SESSION_PRESETS || [],
     });
   } catch (err) {
     console.error("[GET /api/justice-arena]", err);
@@ -405,28 +433,51 @@ export async function POST(request: Request) {
       }
       const cohort = String(body.cohort || "245311A").trim() || "245311A";
       const teamsCount = Math.max(2, Math.min(20, Number(body.teams) || 10));
-      const rounds = Math.max(1, Math.min(10, Number(body.rounds) || 3));
+      const presetId = String(body.presetId || "classic_duel");
+      const preset = JA_CTUMP_PACKS.getPreset ? JA_CTUMP_PACKS.getPreset(presetId) : null;
+      const pCfg = preset?.cfg || {};
+
+      const rounds = Math.max(1, Math.min(10, Number(body.rounds) || Number(pCfg.rounds) || 3));
+      const qPerMatch = Math.max(2, Math.min(12, Number(body.qPerMatch) || Number(pCfg.qPerMatch) || 6));
       const mode = ["free", "battle", "champion", "cup", "alliance"].includes(body.mode)
         ? body.mode
-        : "free";
+        : pCfg.mode || "free";
       const answerMode = ["leader", "vote", "rotate"].includes(body.answerMode)
         ? body.answerMode
-        : "leader";
+        : pCfg.answerMode || "leader";
+      const skills = typeof body.skills === "boolean" ? body.skills : Boolean(pCfg.skills ?? true);
+      const explainEach =
+        typeof body.explainEach === "boolean" ? body.explainEach : Boolean(pCfg.explainEach ?? true);
+      const shortAnim =
+        typeof body.shortAnim === "boolean" ? body.shortAnim : Boolean(pCfg.shortAnim ?? false);
+
+      const packId = String(body.packId || "ctump_all");
+      const selectedPack =
+        packId === "sample_original"
+          ? { id: "sample_original", name: "Bộ mẫu gốc", questions: JA_SAMPLE_QUESTIONS }
+          : JA_CTUMP_PACKS.getPack(packId);
+      const packQuestions = Array.isArray(selectedPack?.questions) && selectedPack.questions.length > 0
+        ? selectedPack.questions
+        : JA_SAMPLE_QUESTIONS;
 
       const now = Date.now();
       const state = JAEngine.createState(
         {
-          course: `Pháp luật đại cương — ${cohort}`,
+          course: `Pháp luật đại cương — ${cohort} · ${selectedPack?.shortName || selectedPack?.name || "CTUMP 2026"}`,
           teams: teamsCount,
           rounds,
+          qPerMatch,
           mode,
           answerMode,
+          skills,
+          explainEach,
+          shortAnim,
         },
         now
       );
       JAEngine.dispatch(
         state,
-        { type: "importQuestions", questions: JA_SAMPLE_QUESTIONS, replace: true },
+        { type: "importQuestions", questions: packQuestions, replace: true },
         { role: "teacher", name: user.fullName },
         now
       );

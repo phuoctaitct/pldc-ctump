@@ -47,6 +47,7 @@ import CourseImport from "./CourseImport";
 import LawRoom from "./LawRoom";
 import { ClassroomGameLecturer } from "./ClassroomGameLecturer";
 import { JusticeArena3DGame } from "./JusticeArena3DGame";
+import { ReviewBankCh1Ch2 } from "./ReviewBankCh1Ch2";
 import { ExamLecturerManager } from "./ExamLecturerManager";
 import { ClassroomChatPanel } from "./ClassroomChatPanel";
 import { UnstudiedReminderPanel } from "./UnstudiedReminderPanel";
@@ -66,6 +67,7 @@ type LecturerView =
   | "upload_youtube"
   | "classroom_games"
   | "justice_arena_3d"
+  | "review_ch1_ch2"
   | "exams_manage"
   | "attendance_table"
   | "unstudied_reminders"
@@ -1101,9 +1103,16 @@ export function LecturerPortal({
         {
           id: "justice_arena_3d",
           label: "Đấu trường Công lý 3D (Đối kháng nhóm)",
-          description: "10 nhân vật 3D, đặt cược điểm, vật phẩm bay, nhiều điện thoại & báo cáo Excel 7 trang",
+          description: "166 câu chuẩn CTUMP 2026 (4 chương), 6 kịch bản buổi đấu, 10 nhân vật 3D & báo cáo Excel 7 trang",
           icon: <Swords className="h-4 w-4" />,
           onSelect: () => setActiveView("justice_arena_3d"),
+        },
+        {
+          id: "review_ch1_ch2",
+          label: "Ôn tập 100 câu Chương 1 & 2 (TN + Điền từ)",
+          description: "70 câu trắc nghiệm + 30 câu điền từ chuẩn giáo trình 2026, kèm xuất Excel/CSV",
+          icon: <BookOpen className="h-4 w-4" />,
+          onSelect: () => setActiveView("review_ch1_ch2"),
         },
         {
           id: "exams_manage",
@@ -2476,6 +2485,9 @@ export function LecturerPortal({
             onRewardSaved={() => void loadAttendance()}
           />
         )}
+
+        {/* VIEW: REVIEW 100 QUESTIONS CH1 & CH2 */}
+        {activeView === "review_ch1_ch2" && <ReviewBankCh1Ch2 role="lecturer" />}
 
         {/* VIEW: OFFLINE CLASSROOM GAMES */}
         {activeView === "classroom_games" && (<><LawRoom classes={classes} refresh={()=>void loadAttendance()} />
