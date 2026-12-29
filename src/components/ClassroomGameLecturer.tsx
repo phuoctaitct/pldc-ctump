@@ -25,6 +25,7 @@ import {
   Scale,
   Sparkles,
   Stethoscope,
+  Swords,
   Trash2,
   Trophy,
   Upload,
@@ -36,6 +37,7 @@ import { TreasureHunt3DGame } from "./TreasureHunt3DGame";
 import { MillionaireLawGame } from "./MillionaireLawGame";
 import { MockTrial3DGame } from "./MockTrial3DGame";
 import { Doctor24h3DGame } from "./Doctor24h3DGame";
+import { JusticeArena3DGame } from "./JusticeArena3DGame";
 import type {
   ClassroomGame,
   ClassroomGameMode,
@@ -88,7 +90,7 @@ export function ClassroomGameLecturer({
   onScoresChanged,
 }: ClassroomGameLecturerProps) {
   const [subTab, setSubTab] = useState<
-    "wheel" | "mock_trial" | "doctor_24h" | "treasure3d" | "millionaire" | "rooms" | "create"
+    "wheel" | "justice_arena" | "mock_trial" | "doctor_24h" | "treasure3d" | "millionaire" | "rooms" | "create"
   >("mock_trial");
   const [games, setGames] = useState<EnrichedGame[]>([]);
   const [selectedGameId, setSelectedGameId] = useState<string>("");
@@ -471,6 +473,16 @@ export function ClassroomGameLecturer({
           </button>
           <button
             type="button"
+            onClick={() => setSubTab("justice_arena")}
+            className={
+              subTab === "justice_arena" ? "btn-crimson py-2 text-xs" : "btn-outline py-2 text-xs"
+            }
+          >
+            <Swords className="h-4 w-4" />
+            Đấu trường Công lý 3D
+          </button>
+          <button
+            type="button"
             onClick={() => setSubTab("mock_trial")}
             className={
               subTab === "mock_trial" ? "btn-crimson py-2 text-xs" : "btn-outline py-2 text-xs"
@@ -530,6 +542,18 @@ export function ClassroomGameLecturer({
           </button>
         </div>
       </div>
+
+      {/* PANEL: JUSTICE ARENA 3D */}
+      {subTab === "justice_arena" && (
+        <JusticeArena3DGame
+          role="lecturer"
+          classes={classes}
+          onRewardSaved={() => {
+            void loadGames();
+            onScoresChanged();
+          }}
+        />
+      )}
 
       {/* PANEL: 3D MOCK TRIAL COURTROOM */}
       {subTab === "mock_trial" && (

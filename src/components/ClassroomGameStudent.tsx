@@ -14,6 +14,7 @@ import {
   Scale,
   Sparkles,
   Stethoscope,
+  Swords,
   Trophy,
   XCircle,
 } from "lucide-react";
@@ -21,6 +22,7 @@ import { TreasureHunt3DGame } from "./TreasureHunt3DGame";
 import { MillionaireLawGame } from "./MillionaireLawGame";
 import { MockTrial3DGame } from "./MockTrial3DGame";
 import { Doctor24h3DGame } from "./Doctor24h3DGame";
+import { JusticeArena3DGame } from "./JusticeArena3DGame";
 import type { ClassroomGame, GameSubmission } from "@/lib/types";
 
 type StudentGameItem = ClassroomGame & {
@@ -33,7 +35,7 @@ interface ClassroomGameStudentProps {
 
 export function ClassroomGameStudent({ onBonusEarned }: ClassroomGameStudentProps) {
   const [arcadeTab, setArcadeTab] = useState<
-    "pin_rooms" | "mock_trial" | "doctor_24h" | "treasure3d" | "millionaire"
+    "pin_rooms" | "justice_arena" | "mock_trial" | "doctor_24h" | "treasure3d" | "millionaire"
   >("pin_rooms");
   const [games, setGames] = useState<StudentGameItem[]>([]);
   const [pinInput, setPinInput] = useState("");
@@ -324,6 +326,16 @@ export function ClassroomGameStudent({ onBonusEarned }: ClassroomGameStudentProp
           </button>
           <button
             type="button"
+            onClick={() => setArcadeTab("justice_arena")}
+            className={
+              arcadeTab === "justice_arena" ? "btn-crimson py-2 text-xs" : "btn-outline py-2 text-xs"
+            }
+          >
+            <Swords className="h-3.5 w-3.5" />
+            Đấu trường Công lý 3D
+          </button>
+          <button
+            type="button"
             onClick={() => setArcadeTab("mock_trial")}
             className={
               arcadeTab === "mock_trial" ? "btn-crimson py-2 text-xs" : "btn-outline py-2 text-xs"
@@ -364,6 +376,10 @@ export function ClassroomGameStudent({ onBonusEarned }: ClassroomGameStudentProp
           </button>
         </div>
       </div>
+
+      {arcadeTab === "justice_arena" && (
+        <JusticeArena3DGame role="student" onRewardSaved={onBonusEarned} />
+      )}
 
       {arcadeTab === "mock_trial" && (
         <MockTrial3DGame role="student" onRewardSaved={onBonusEarned} />

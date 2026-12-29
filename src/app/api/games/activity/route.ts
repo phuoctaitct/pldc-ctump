@@ -40,6 +40,12 @@ const ACTIVITY_META = {
     title: "24 Giờ Làm Bác Sĩ 3D — Ca Trực Bệnh Viện CTUMP",
     description: "Giả lập 24 giờ trực lâm sàng trong bệnh viện 3D xử lý tình huống y đức & pháp luật y tế.",
   },
+  justice_arena_3d: {
+    gameId: "game_builtin_justice_arena_3d",
+    pinCode: "DTCL3D",
+    title: "Đấu Trường Công Lý 3D — Đối Kháng Pháp Luật CTUMP",
+    description: "Trò chơi đối kháng 3D theo nhóm: đặt cược điểm, tranh đoạt vật phẩm và trả lời câu hỏi Pháp luật đại cương.",
+  },
 } as const;
 
 type ActivityKey = keyof typeof ACTIVITY_META;

@@ -31,6 +31,7 @@ import {
   Search,
   Send,
   Settings,
+  Swords,
   Trash2,
   Upload,
   UserPlus,
@@ -45,6 +46,7 @@ import {VideoImport} from "./CourseVideo";
 import CourseImport from "./CourseImport";
 import LawRoom from "./LawRoom";
 import { ClassroomGameLecturer } from "./ClassroomGameLecturer";
+import { JusticeArena3DGame } from "./JusticeArena3DGame";
 import { ExamLecturerManager } from "./ExamLecturerManager";
 import { ClassroomChatPanel } from "./ClassroomChatPanel";
 import { UnstudiedReminderPanel } from "./UnstudiedReminderPanel";
@@ -63,6 +65,7 @@ type LecturerView =
   | "upload_pptx"
   | "upload_youtube"
   | "classroom_games"
+  | "justice_arena_3d"
   | "exams_manage"
   | "attendance_table"
   | "unstudied_reminders"
@@ -1094,6 +1097,13 @@ export function LecturerPortal({
           description: "Thi đố cả lớp kiểu Kahoot (đồng hồ + thống kê A/B/C/D), Vòng quay gọi tên & tình huống 3D",
           icon: <Gamepad2 className="h-4 w-4" />,
           onSelect: () => setActiveView("classroom_games"),
+        },
+        {
+          id: "justice_arena_3d",
+          label: "Đấu trường Công lý 3D (Đối kháng nhóm)",
+          description: "10 nhân vật 3D, đặt cược điểm, vật phẩm bay, nhiều điện thoại & báo cáo Excel 7 trang",
+          icon: <Swords className="h-4 w-4" />,
+          onSelect: () => setActiveView("justice_arena_3d"),
         },
         {
           id: "exams_manage",
@@ -2456,6 +2466,15 @@ export function LecturerPortal({
               </div>
             </div>
           </form>
+        )}
+
+        {/* VIEW: JUSTICE ARENA 3D */}
+        {activeView === "justice_arena_3d" && (
+          <JusticeArena3DGame
+            role="lecturer"
+            classes={classes}
+            onRewardSaved={() => void loadAttendance()}
+          />
         )}
 
         {/* VIEW: OFFLINE CLASSROOM GAMES */}

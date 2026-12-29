@@ -24,6 +24,7 @@ import {
   Send,
   ShieldCheck,
   Sparkles,
+  Swords,
   UserCircle2,
   Users,
 } from "lucide-react";
@@ -34,6 +35,7 @@ import { PptxLessonViewer } from "./PptxLessonViewer";
 import {CourseVideo} from "./CourseVideo";
 import LawRoom from "./LawRoom";
 import { ClassroomGameStudent } from "./ClassroomGameStudent";
+import { JusticeArena3DGame } from "./JusticeArena3DGame";
 import { ExamStudentRunner } from "./ExamStudentRunner";
 import { ClassroomChatPanel } from "./ClassroomChatPanel";
 import { StudentGroupPanel } from "./StudentGroupPanel";
@@ -60,6 +62,7 @@ type StudentView =
   | "lessons_youtube"
   | "lessons_pptx"
   | "classroom_games"
+  | "justice_arena_3d"
   | "online_exam"
   | "student_groups"
   | "attendance"
@@ -81,13 +84,28 @@ export function StudentPortal({
   onLogout,
 }: StudentPortalProps) {
   const [activeView, setActiveView] = useState<StudentView>("lessons_all");
-  useEffect(()=>{
- const openRoom=()=>{if(location.hash==='#phong-hoc'){
- setSelectedLessonId(null);setLessonDetail(null);setActiveView('classroom_games')
- }}
- openRoom();window.addEventListener("hashchange",openRoom)
- return ()=>window.removeEventListener("hashchange",openRoom)
- },[]);
+  const [jaInitialRoom, setJaInitialRoom] = useState<string>("");
+  useEffect(() => {
+    const openRoom = () => {
+      const params = new URLSearchParams(location.search);
+      const jaRoom = (params.get("ja_room") || "").trim().toUpperCase();
+      if (jaRoom || location.hash === "#dau-truong-3d") {
+        if (jaRoom) setJaInitialRoom(jaRoom);
+        setSelectedLessonId(null);
+        setLessonDetail(null);
+        setActiveView("justice_arena_3d");
+        return;
+      }
+      if (location.hash === "#phong-hoc") {
+        setSelectedLessonId(null);
+        setLessonDetail(null);
+        setActiveView("classroom_games");
+      }
+    };
+    openRoom();
+    window.addEventListener("hashchange", openRoom);
+    return () => window.removeEventListener("hashchange", openRoom);
+  }, []);
   const [lessons, setLessons] = useState<EnrichedLesson[]>([]);
   const [chapters, setChapters] = useState<string[]>([]);
   const [summary, setSummary] = useState({
@@ -317,6 +335,16 @@ export function StudentPortal({
           onSelect: () => {
             setSelectedLessonId(null);
             setActiveView("classroom_games");
+          },
+        },
+        {
+          id: "justice_arena_3d",
+          label: "Đấu trường Công lý 3D (Đối kháng nhóm)",
+          description: "Vào phòng đối kháng 3D theo nhóm bằng điện thoại hoặc chơi thử với 9 nhóm mô phỏng",
+          icon: <Swords className="h-4 w-4" />,
+          onSelect: () => {
+            setSelectedLessonId(null);
+            setActiveView("justice_arena_3d");
           },
         },
         {
@@ -868,6 +896,15 @@ export function StudentPortal({
                   </div>
                 )}
               </div>
+            )}
+
+            {/* VIEW: JUSTICE ARENA 3D */}
+            {activeView === "justice_arena_3d" && (
+              <JusticeArena3DGame
+                role="student"
+                initialRoomCode={jaInitialRoom}
+                onRewardSaved={() => void fetchLessons()}
+              />
             )}
 
             {/* VIEW: OFFLINE CLASSROOM GAMES */}

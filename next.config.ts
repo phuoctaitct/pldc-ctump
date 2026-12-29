@@ -20,6 +20,13 @@ const nextConfig: NextConfig = {
         ],
       },
       {
+        source: "/games/:path*",
+        headers: [
+          { key: "Content-Security-Policy", value: "object-src 'none'; base-uri 'self'; frame-ancestors 'self'; form-action 'self'" },
+          { key: "X-Frame-Options", value: "SAMEORIGIN" },
+        ],
+      },
+      {
         source: "/api/(.*)",
         headers: [
           { key: "Cache-Control", value: "private, no-store, no-cache, must-revalidate, max-age=0" },
