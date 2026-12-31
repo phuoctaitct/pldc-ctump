@@ -2327,6 +2327,222 @@ export const db = {
     });
   },
 
+  /**
+   * Safely restores a student's historical lesson progress & matching attempts
+   * from a verified attendance backup WITHOUT overwriting newer/higher progress.
+   */
+  async restoreLessonProgressFromBackup(params: {
+    studentId: string;
+    lessonId: string;
+    status: "completed" | "in_progress";
+    correct: number;
+    wrong: number;
+    missed: number;
+    penalty: number;
+    score: number;
+    watchedSeconds: number;
+    updatedAt: string;
+  }): Promise<{ status: "restored" | "skipped_newer" | "skipped_missing_lesson" }> {
+    const questions = await this.listQuestionsByLesson(params.lessonId);
+    const lesson = await this.getLessonMetaById(params.lessonId);
+    if (!lesson) return { status: "skipped_missing_lesson" };
+
+    const existing = await this.getStudentLessonProgress(params.studentId, params.lessonId);
+    const incomingAnswered = params.correct + params.wrong + params.missed;
+    if (existing) {
+      const existingAnswered = existing.correctCount + existing.wrongCount + existing.missedCount;
+      const isExistingBetter =
+        existing.attendanceScore > params.score ||
+        (existing.status === "completed" && params.status !== "completed") ||
+        (existing.attendanceScore === params.score &&
+          existing.status === params.status &&
+          existingAnswered >= incomingAnswered);
+      if (isExistingBetter) {
+        return { status: "skipped_newer" };
+      }
+    }
+
+    const sortedQs = [...questions].sort((a, b) => {
+      const tA = a.triggerTimeSeconds ?? a.orderIndex * 1000;
+      const tB = b.triggerTimeSeconds ?? b.orderIndex * 1000;
+      return tA - tB || a.orderIndex - b.orderIndex;
+    });
+    const maxScore =
+      Math.round((sortedQs.reduce((sum, q) => sum + q.points, 0) || lesson.attendancePoints || 10) * 100) /
+      100;
+
+    const totalToInsert = Math.min(sortedQs.length, incomingAnswered);
+    const penaltyPerMissed =
+      params.missed > 0 ? Math.round((params.penalty / params.missed) * 100) / 100 : 2;
+    const restoredAttempts: Attempt[] = [];
+    for (let i = 0; i < totalToInsert; i++) {
+      const q = sortedQs[i];
+      let attemptStatus: Attempt["status"];
+      let isCorrect = false;
+      let selectedOptionIndex: number | null = null;
+      let scoreDelta = 0;
+
+      if (i < params.correct) {
+        attemptStatus = "answered_correct";
+        isCorrect = true;
+        selectedOptionIndex = q.correctOptionIndex;
+        scoreDelta = q.points;
+      } else if (i < params.correct + params.wrong) {
+        attemptStatus = "answered_wrong";
+        isCorrect = false;
+        const optLen = Math.max(2, q.options.length);
+        selectedOptionIndex = (q.correctOptionIndex + 1) % optLen;
+        scoreDelta = 0;
+      } else {
+        attemptStatus = "timed_out";
+        isCorrect = false;
+        selectedOptionIndex = null;
+        scoreDelta = -Math.abs(penaltyPerMissed);
+      }
+
+      restoredAttempts.push({
+        id: generateId("att"),
+        studentId: params.studentId,
+        lessonId: params.lessonId,
+        questionId: q.id,
+        selectedOptionIndex,
+        isCorrect,
+        status: attemptStatus,
+        scoreDelta,
+        responseTimeMs: 3200,
+        answeredAt: params.updatedAt,
+      });
+    }
+
+    const isCompleted = params.status === "completed";
+    const attemptHistory: LessonAttemptSummary[] = isCompleted
+      ? [
+          {
+            attemptNumber: 1,
+            attendanceScore: params.score,
+            correctCount: params.correct,
+            wrongCount: params.wrong,
+            missedCount: params.missed,
+            totalPenalty: params.penalty,
+            completedAt: params.updatedAt,
+          },
+        ]
+      : [];
+
+    const nextProgress: LessonProgress = {
+      id: existing?.id || generateId("prg"),
+      studentId: params.studentId,
+      lessonId: params.lessonId,
+      watchedSeconds: Math.max(existing?.watchedSeconds || 0, params.watchedSeconds),
+      viewedSlides: existing?.viewedSlides || [],
+      completedContent: isCompleted,
+      completedQuiz: isCompleted,
+      attendanceScore: params.score,
+      maxScore,
+      correctCount: params.correct,
+      wrongCount: params.wrong,
+      missedCount: params.missed,
+      totalPenalty: params.penalty,
+      attemptNumber: Math.max(1, existing?.attemptNumber || 1),
+      attemptHistory,
+      status: params.status,
+      updatedAt: params.updatedAt,
+    };
+
+    if (USE_POSTGRES) {
+      await ensurePgSchema();
+      const client = await getPgPool().connect();
+      try {
+        await client.query("BEGIN");
+        await client.query(
+          "DELETE FROM attempts WHERE student_id = $1 AND lesson_id = $2",
+          [params.studentId, params.lessonId]
+        );
+        for (const a of restoredAttempts) {
+          await client.query(
+            `INSERT INTO attempts (id, student_id, lesson_id, question_id, selected_option_index, is_correct, status, score_delta, response_time_ms, answered_at)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+             ON CONFLICT (student_id, question_id)
+             DO UPDATE SET selected_option_index = EXCLUDED.selected_option_index,
+                           is_correct = EXCLUDED.is_correct,
+                           status = EXCLUDED.status,
+                           score_delta = EXCLUDED.score_delta,
+                           answered_at = EXCLUDED.answered_at`,
+            [
+              a.id,
+              a.studentId,
+              a.lessonId,
+              a.questionId,
+              a.selectedOptionIndex,
+              a.isCorrect,
+              a.status,
+              a.scoreDelta,
+              a.responseTimeMs,
+              a.answeredAt,
+            ]
+          );
+        }
+        await client.query(
+          `INSERT INTO lesson_progress (id, student_id, lesson_id, watched_seconds, viewed_slides, completed_content, completed_quiz, attendance_score, max_score, correct_count, wrong_count, missed_count, total_penalty, attempt_number, attempt_history, status, updated_at)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
+           ON CONFLICT (student_id, lesson_id)
+           DO UPDATE SET watched_seconds = GREATEST(lesson_progress.watched_seconds, EXCLUDED.watched_seconds),
+                         completed_content = EXCLUDED.completed_content,
+                         completed_quiz = EXCLUDED.completed_quiz,
+                         attendance_score = EXCLUDED.attendance_score,
+                         max_score = EXCLUDED.max_score,
+                         correct_count = EXCLUDED.correct_count,
+                         wrong_count = EXCLUDED.wrong_count,
+                         missed_count = EXCLUDED.missed_count,
+                         total_penalty = EXCLUDED.total_penalty,
+                         attempt_number = GREATEST(lesson_progress.attempt_number, EXCLUDED.attempt_number),
+                         attempt_history = EXCLUDED.attempt_history,
+                         status = EXCLUDED.status,
+                         updated_at = EXCLUDED.updated_at`,
+          [
+            nextProgress.id,
+            nextProgress.studentId,
+            nextProgress.lessonId,
+            nextProgress.watchedSeconds,
+            JSON.stringify(nextProgress.viewedSlides),
+            nextProgress.completedContent,
+            nextProgress.completedQuiz,
+            nextProgress.attendanceScore,
+            nextProgress.maxScore,
+            nextProgress.correctCount,
+            nextProgress.wrongCount,
+            nextProgress.missedCount,
+            nextProgress.totalPenalty,
+            nextProgress.attemptNumber,
+            JSON.stringify(nextProgress.attemptHistory),
+            nextProgress.status,
+            nextProgress.updatedAt,
+          ]
+        );
+        await client.query("COMMIT");
+        return { status: "restored" };
+      } catch (e) {
+        await client.query("ROLLBACK").catch(() => {});
+        throw e;
+      } finally {
+        client.release();
+      }
+    }
+
+    return withLocalWrite((store) => {
+      store.attempts = store.attempts.filter(
+        (a) => !(a.studentId === params.studentId && a.lessonId === params.lessonId)
+      );
+      store.attempts.push(...restoredAttempts);
+      const pIdx = store.progress.findIndex(
+        (p) => p.studentId === params.studentId && p.lessonId === params.lessonId
+      );
+      if (pIdx >= 0) store.progress[pIdx] = nextProgress;
+      else store.progress.push(nextProgress);
+      return { status: "restored" as const };
+    });
+  },
+
   async getStudentLessonProgress(
     studentId: string,
     lessonId: string
