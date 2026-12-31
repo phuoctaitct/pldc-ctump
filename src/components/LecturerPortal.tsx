@@ -292,6 +292,29 @@ export function LecturerPortal({
   const [confirmPw, setConfirmPw] = useState("");
   const [pwMsg, setPwMsg] = useState<{ type: "ok" | "err"; text: string } | null>(null);
 
+  // Live Justice Arena 3D quick status banner for Lecturer Dashboard
+  const [activeArenaRoom, setActiveArenaRoom] = useState<{
+    roomCode: string;
+    cohort: string;
+    memberCount: number;
+    activeMatches: number;
+    round: number;
+    rounds: number;
+    questionCount: number;
+  } | null>(null);
+
+  const loadArenaQuickStatus = useCallback(async () => {
+    try {
+      const res = await fetch("/api/justice-arena", { cache: "no-store" });
+      if (res.ok) {
+        const data = await res.json();
+        setActiveArenaRoom(data.activeRoom || null);
+      }
+    } catch {
+      // ignore transient error
+    }
+  }, []);
+
   const loadLessons = useCallback(async () => {
     const params = new URLSearchParams();
     if (lessonSearch.trim()) params.set("search", lessonSearch.trim());
@@ -358,6 +381,10 @@ export function LecturerPortal({
   useEffect(() => {
     void loadLessons();
   }, [loadLessons]);
+
+  useEffect(() => {
+    void loadArenaQuickStatus();
+  }, [loadArenaQuickStatus, activeView]);
 
   useEffect(() => {
     void loadStudents();
@@ -1304,6 +1331,66 @@ export function LecturerPortal({
             </button>
           </div>
         </section>
+
+        {/* QUICK-ACCESS BANNER: ĐẤU TRƯỜNG CÔNG LÝ 3D (Luôn hiển thị rõ cho Giảng viên ở màn hình chính) */}
+        {activeView === "lessons_list" && (
+          <section className="mb-6 overflow-hidden rounded-2xl border border-amber-300/60 bg-gradient-to-r from-[#0F1E33] via-[#1B3355] to-[#7A1C28] p-4 text-white shadow-md">
+            <div className="flex flex-wrap items-center justify-between gap-4">
+              <div className="flex items-start gap-3">
+                <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-amber-400/20 text-amber-300 ring-1 ring-amber-300/40">
+                  <Swords className="h-6 w-6" />
+                </div>
+                <div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h2 className="text-sm font-extrabold tracking-tight sm:text-base">
+                      Đấu Trường Công Lý 3D — Đối Kháng Theo Nhóm &amp; Chuyên Đề Y Dược
+                    </h2>
+                    {activeArenaRoom ? (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-400/20 px-2.5 py-0.5 text-[11px] font-extrabold text-emerald-200 ring-1 ring-emerald-300/40">
+                        ● Phòng {activeArenaRoom.roomCode} đang mở · {activeArenaRoom.cohort} ·{" "}
+                        {activeArenaRoom.memberCount} SV · {activeArenaRoom.questionCount} câu
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-amber-400/20 px-2.5 py-0.5 text-[11px] font-bold text-amber-200">
+                        166 câu chuẩn CTUMP 2026 · 6 kịch bản · 10 nhân vật 3D
+                      </span>
+                    )}
+                  </div>
+                  <p className="mt-0.5 text-xs text-blue-100/90">
+                    Xem song song <b>Sân Đấu 3D trực tiếp + Bảng Điều Khiển Giảng Viên</b>, giám
+                    sát tất cả các nhóm, xem trước 166 câu hỏi &amp; đáp án và cộng điểm chuyên cần
+                    lên Google Sheet.
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setActiveView("justice_arena_3d")}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-amber-400 px-4 py-2 text-xs font-extrabold text-slate-950 shadow-sm transition hover:bg-amber-300"
+                >
+                  <Swords className="h-4 w-4" />
+                  {activeArenaRoom
+                    ? `Vào Xem Sân 3D & Điều hành (${activeArenaRoom.roomCode})`
+                    : "Mở Đấu Trường Công Lý 3D"}
+                </button>
+                {activeArenaRoom && (
+                  <a
+                    href={`/games/dau-truong-cong-ly-3d/index.html?lms=live&seat=screen&room=${encodeURIComponent(
+                      activeArenaRoom.roomCode
+                    )}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-white/15 px-3.5 py-2 text-xs font-extrabold text-white transition hover:bg-white/25"
+                  >
+                    Mở Máy chiếu 3D (Tab riêng)
+                  </a>
+                )}
+              </div>
+            </div>
+          </section>
+        )}
 
         {/* VIEW 1: LESSONS LIST */}
         {activeView === "lessons_list" && (

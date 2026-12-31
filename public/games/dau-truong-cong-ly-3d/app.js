@@ -804,7 +804,7 @@
     else if (focus && focus.status === 'intro') ban = `<div class="big">${esc(tname(focus.a))} <span style="font-size:.5em;color:#d9c9a6">đối đầu</span> ${esc(tname(focus.b))}</div><div class="sub">Mức cược ${focus.wager} điểm</div>`;
     else if (focus && focus.settled) ban = focus.result && focus.result.winner ? `<div class="big">${esc(tname(focus.result.winner))} chiến thắng</div><div class="sub">+${focus.wager} điểm</div>` : `<div class="big">Hòa</div><div class="sub">${focus.status === 'refunded' ? 'Trận bị hủy, hoàn điểm cược' : 'Hoàn điểm cược cho hai nhóm'}</div>`;
     else if (focus && focus.status === 'paused') ban = `<div class="big">Tạm dừng</div><div class="sub">${esc(focus.pauseReason || '')}</div>`;
-    else if (!focus) ban = r.roundStatus === 'open' ? `<div class="big" style="font-size:min(5vw,44px)">Lượt ${r.round}</div><div class="sub">Các nhóm đang gửi lời thách đấu</div>` : r.round === 0 && NET ? `<div class="big" style="font-size:min(4vw,38px)">Quét mã để vào phòng ${esc(r.code)}</div><div class="qr" style="width:min(32vh,300px);margin:14px auto 0;background:#fff;padding:10px;border-radius:12px">${qrSvg(joinURL(), 6)}</div><div class="sub" style="font-size:15px;margin-top:8px">${esc(joinURL())}</div>` : `<div class="big" style="font-size:min(5vw,44px)">Sẵn sàng</div><div class="sub">${r.round ? 'Chờ giảng viên mở lượt tiếp theo' : 'Quét mã QR để vào phòng và chọn nhóm'}</div>`;
+    else if (!focus) ban = r.roundStatus === 'open' ? `<div class="big" style="font-size:min(5vw,44px)">Lượt ${r.round}</div><div class="sub">Các nhóm đang gửi lời thách đấu</div>` : r.round === 0 && NET && !ui.hideQrBanner ? `<div class="big" style="font-size:min(4vw,38px)">Quét mã để vào phòng ${esc(r.code)}</div><div class="qr" style="width:min(30vh,260px);margin:12px auto 0;background:#fff;padding:10px;border-radius:12px">${qrSvg(joinURL(), 6)}</div><div class="sub" style="font-size:14px;margin-top:8px">${esc(joinURL())}</div><div style="margin-top:10px;pointer-events:auto"><button class="btn sm" style="background:#000a;color:#f6e3b0;border-color:#C9A24E88" data-x="toggleQrBanner">Ẩn QR để ngắm sân đấu 3D</button></div>` : `<div class="big" style="font-size:min(5vw,44px)">Sẵn sàng</div><div class="sub">${r.round ? 'Chờ giảng viên mở lượt tiếp theo' : 'Đấu trường Công lý 3D · CTUMP'}</div>${r.round === 0 && NET ? '<div style="margin-top:10px;pointer-events:auto"><button class="btn sm" style="background:#000a;color:#f6e3b0;border-color:#C9A24E88" data-x="toggleQrBanner">Hiện mã QR vào phòng</button></div>' : ''}`;
     setHTML($('#banner'), ban);
     setHTML($('#roomBadge'), !focus && !r.ended ? `<div class="qr">${qrSvg(joinURL(), 3)}</div><div><div class="tiny" style="color:#cbbd9f">MÃ PHÒNG</div><b>${esc(r.code)}</b></div>` : '');
     // xếp hạng
@@ -1029,6 +1029,7 @@
     const x = b.dataset.x, mid = b.dataset.m;
     switch (x) {
       case 'close': closeModal(); break;
+      case 'toggleQrBanner': ui.hideQrBanner = !ui.hideQrBanner; render(true); break;
       case 'demoStudent': demoStudent(); break;
       case 'demoTeacher': demoTeacher(); break;
       case 'welcomeImport': demoTeacher(); ui.tab = 'questions'; LS.set('tab', 'questions'); render(true); setTimeout(() => { const f = $('#qFile'); if (f) f.closest('.card').scrollIntoView({ block: 'center' }); }, 60); break;

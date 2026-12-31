@@ -203,10 +203,12 @@ function findMemberIdByMssv(state: any, studentCode: string): string | null {
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-function summarizeRoom(room: StoredRoom) {
+function summarizeRoom(room: StoredRoom, includeLecturerDetail = false) {
   const s = room.state;
   const teams = Array.isArray(s?.teams) ? s.teams : [];
   const members = s?.members ? Object.values(s.members) : [];
+  const matches = Array.isArray(s?.matches) ? s.matches : [];
+  const challenges = Array.isArray(s?.challenges) ? s.challenges : [];
   const rankingIds: number[] = s ? JAEngine.ranking(s).map((t: { id: number }) => t.id) : [];
   const topTeams = rankingIds.slice(0, 5).map((tid, idx) => {
     const t = teams.find((x: { id: number }) => x.id === tid);
@@ -220,7 +222,8 @@ function summarizeRoom(room: StoredRoom) {
       memberCount: members.filter((m: unknown) => (m as { teamId?: number }).teamId === tid).length,
     };
   });
-  return {
+
+  const base = {
     roomCode: room.roomCode,
     cohort: room.cohort,
     status: room.status,
@@ -228,15 +231,162 @@ function summarizeRoom(room: StoredRoom) {
     rounds: s?.cfg?.rounds ?? 3,
     roundStatus: s?.room?.roundStatus ?? "idle",
     ended: Boolean(s?.room?.ended),
+    paused: Boolean(s?.room?.paused),
+    focusMatchId: s?.room?.focus || null,
+    mode: s?.cfg?.mode || "free",
+    answerMode: s?.cfg?.answerMode || "leader",
+    course: s?.cfg?.course || "",
     teamsCount: teams.length,
     memberCount: members.length,
-    activeMatches: Array.isArray(s?.matches)
-      ? s.matches.filter((m: { settled?: boolean }) => !m.settled).length
-      : 0,
+    activeMatches: matches.filter((m: { settled?: boolean }) => !m.settled).length,
     questionCount: Array.isArray(s?.bank) ? s.bank.length : 0,
     topTeams,
     updatedAt: room.updatedAt,
     expiresAt: room.expiresAt,
+  };
+
+  if (!includeLecturerDetail) return base;
+
+  const charById = new Map<string, { name: string; title: string }>(
+    (JAEngine.CHARACTERS || []).map((c: { id: string; name: string; title: string }) => [
+      c.id,
+      { name: c.name, title: c.title },
+    ])
+  );
+  const rankMap = new Map<number, number>(rankingIds.map((id, idx) => [id, idx + 1]));
+  const now = Date.now();
+
+  const teamsDetail = teams.map(
+    (t: {
+      id: number;
+      name: string;
+      char?: string | null;
+      points?: number;
+      locked?: number;
+      w?: number;
+      d?: number;
+      l?: number;
+      correct?: number;
+      answered?: number;
+      leaderId?: string | null;
+    }) => {
+      const teamMembers = (
+        members as Array<{
+          id: string;
+          teamId?: number;
+          name?: string;
+          mssv?: string;
+          cls?: string;
+          online?: boolean;
+          lastSeen?: number;
+          bot?: boolean;
+        }>
+      )
+        .filter((m) => m.teamId === t.id)
+        .map((m) => ({
+          id: m.id,
+          name: m.name || "",
+          mssv: m.mssv || "",
+          cls: m.cls || "",
+          isLeader: t.leaderId === m.id,
+          online: Boolean(m.online && (!m.lastSeen || now - m.lastSeen < 60000)),
+          bot: Boolean(m.bot),
+        }));
+      const ch = t.char ? charById.get(t.char) : null;
+      const inMatch = matches.some(
+        (m: { settled?: boolean; a: number; b: number }) =>
+          !m.settled && (m.a === t.id || m.b === t.id)
+      );
+      return {
+        id: t.id,
+        rank: rankMap.get(t.id) || teams.length,
+        name: t.name,
+        charId: t.char || null,
+        charName: ch ? ch.name : null,
+        charTitle: ch ? ch.title : null,
+        points: t.points ?? 0,
+        locked: t.locked ?? 0,
+        wins: t.w ?? 0,
+        draws: t.d ?? 0,
+        losses: t.l ?? 0,
+        correct: t.correct ?? 0,
+        answered: t.answered ?? 0,
+        inMatch,
+        onlineCount: teamMembers.filter((m) => m.online).length,
+        members: teamMembers,
+      };
+    }
+  );
+
+  const teamName = (tid: number) =>
+    teams.find((x: { id: number; name: string }) => x.id === tid)?.name || `Nhóm ${tid}`;
+
+  const matchesDetail = matches
+    .slice(-12)
+    .reverse()
+    .map(
+      (m: {
+        id: string;
+        a: number;
+        b: number;
+        wager: number;
+        status: string;
+        phase?: string;
+        settled?: boolean;
+        idx?: number;
+        total?: number;
+        hp?: Record<number, number>;
+        sides?: Record<number, { correct?: number; status?: string; q?: { qid?: string; text?: string; level?: string } }>;
+        result?: { winner?: number | null; reason?: string } | null;
+      }) => ({
+        id: m.id,
+        a: m.a,
+        b: m.b,
+        nameA: teamName(m.a),
+        nameB: teamName(m.b),
+        wager: m.wager ?? 0,
+        status: m.status,
+        phase: m.phase || "",
+        settled: Boolean(m.settled),
+        idx: m.idx ?? 0,
+        total: m.total ?? s?.cfg?.qPerMatch ?? 6,
+        maxHp: s?.cfg?.hp ?? 500,
+        hpA: m.hp?.[m.a] ?? 0,
+        hpB: m.hp?.[m.b] ?? 0,
+        scoreA: m.sides?.[m.a]?.correct ?? 0,
+        scoreB: m.sides?.[m.b]?.correct ?? 0,
+        focused: s?.room?.focus === m.id,
+        winnerName: m.result?.winner ? teamName(m.result.winner) : null,
+        resultReason: m.result?.reason || null,
+        currentQuestionText: m.sides?.[m.a]?.q?.text || m.sides?.[m.b]?.q?.text || null,
+      })
+    );
+
+  const pendingChallenges = challenges
+    .filter((c: { status: string }) => ["pending", "countered", "queued"].includes(c.status))
+    .map((c: { id: string; from: number; to: number; wager: number; status: string }) => ({
+      id: c.id,
+      fromName: teamName(c.from),
+      toName: teamName(c.to),
+      wager: c.wager,
+      status: c.status,
+    }));
+
+  const recentNotes = Array.isArray(s?.notes)
+    ? s.notes.slice(-10).reverse().map((n: { t: number; text: string }) => ({
+        t: n.t,
+        text: n.text,
+      }))
+    : [];
+
+  return {
+    ...base,
+    lecturerDetail: {
+      teams: teamsDetail,
+      matches: matchesDetail,
+      pendingChallenges,
+      recentNotes,
+    },
   };
 }
 
@@ -265,6 +415,7 @@ export async function GET(request: Request) {
     const roomParam = (url.searchParams.get("room") || "").trim().toUpperCase();
     const seatParam = (url.searchParams.get("seat") || "").trim().toLowerCase();
     const reportParam = (url.searchParams.get("report") || "").trim().toLowerCase();
+    const packPreviewParam = (url.searchParams.get("packPreview") || "").trim();
 
     const myProfile = {
       id: user.id,
@@ -275,6 +426,62 @@ export async function GET(request: Request) {
       groupNumber: user.groupNumber ?? null,
       isGroupLeader: Boolean(user.isGroupLeader),
     };
+
+    // Lecturer-only: Preview full question bank of a selected pack (with answers & legal basis)
+    if (packPreviewParam) {
+      if (user.role !== "lecturer") {
+        return NextResponse.json(
+          { error: "Chỉ giảng viên mới được xem trước ngân hàng câu hỏi và đáp án." },
+          { status: 403 }
+        );
+      }
+      const packObj =
+        packPreviewParam === "sample_original"
+          ? {
+              id: "sample_original",
+              name: "Bộ 124 câu mẫu nguyên bản",
+              shortName: "Bộ mẫu gốc (124 câu)",
+              description: "124 câu hỏi mẫu đi kèm gói Đấu trường Công lý 3D ban đầu.",
+              questions: JA_SAMPLE_QUESTIONS,
+            }
+          : JA_CTUMP_PACKS.getPack(packPreviewParam);
+      const questions = Array.isArray(packObj?.questions) ? packObj.questions : [];
+      return NextResponse.json({
+        ok: true,
+        pack: {
+          id: packObj?.id || packPreviewParam,
+          name: packObj?.name || packPreviewParam,
+          shortName: packObj?.shortName || packPreviewParam,
+          description: packObj?.description || "",
+          count: questions.length,
+        },
+        questions: questions.map(
+          (q: {
+            id?: string;
+            chapter?: string | number;
+            topic?: string;
+            level?: string;
+            text?: string;
+            options?: string[];
+            correct?: string;
+            explain?: string;
+            basis?: string;
+            law?: string;
+          }) => ({
+            id: q.id || "",
+            chapter: String(q.chapter ?? ""),
+            topic: q.topic || "",
+            level: q.level || "NB",
+            text: q.text || "",
+            options: Array.isArray(q.options) ? q.options : [],
+            correct: q.correct || "A",
+            explain: q.explain || "",
+            basis: q.basis || "",
+            law: q.law || "",
+          })
+        ),
+      });
+    }
 
     // Export 7-sheet Excel / CSV / TSV (Lecturer only)
     if (reportParam && roomParam) {
@@ -387,7 +594,7 @@ export async function GET(request: Request) {
       filteredRooms = allowed;
     }
 
-    const summaries = filteredRooms.map(summarizeRoom);
+    const summaries = filteredRooms.map((r) => summarizeRoom(r, user.role === "lecturer"));
     const activeRoom = summaries.find((r) => !r.ended) || summaries[0] || null;
 
     return NextResponse.json({
