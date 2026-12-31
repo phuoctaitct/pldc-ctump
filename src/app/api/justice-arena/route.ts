@@ -462,23 +462,41 @@ export async function GET(request: Request) {
             topic?: string;
             level?: string;
             text?: string;
-            options?: string[];
+            options?: Array<string | { id?: string; text?: string }>;
             correct?: string;
             explain?: string;
             basis?: string;
             law?: string;
-          }) => ({
-            id: q.id || "",
-            chapter: String(q.chapter ?? ""),
-            topic: q.topic || "",
-            level: q.level || "NB",
-            text: q.text || "",
-            options: Array.isArray(q.options) ? q.options : [],
-            correct: q.correct || "A",
-            explain: q.explain || "",
-            basis: q.basis || "",
-            law: q.law || "",
-          })
+          }) => {
+            const rawOpts = Array.isArray(q.options) ? q.options : [];
+            const normalizedOpts = rawOpts.map((o) =>
+              typeof o === "string" ? o : String(o?.text ?? "")
+            );
+            let correctLetter = "A";
+            const rawCorrect = String(q.correct || "").trim();
+            if (/^[ABCD]$/i.test(rawCorrect)) {
+              correctLetter = rawCorrect.toUpperCase();
+            } else {
+              const foundIdx = rawOpts.findIndex(
+                (o) => typeof o === "object" && o !== null && String(o.id || "") === rawCorrect
+              );
+              if (foundIdx >= 0 && foundIdx < 4) {
+                correctLetter = "ABCD"[foundIdx];
+              }
+            }
+            return {
+              id: q.id || "",
+              chapter: String(q.chapter ?? ""),
+              topic: q.topic || "",
+              level: q.level || "NB",
+              text: q.text || "",
+              options: normalizedOpts,
+              correct: correctLetter,
+              explain: q.explain || "",
+              basis: q.basis || "",
+              law: q.law || "",
+            };
+          }
         ),
       });
     }
