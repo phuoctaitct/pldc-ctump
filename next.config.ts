@@ -20,6 +20,13 @@ const nextConfig: NextConfig = {
         ],
       },
       {
+        source: "/slide-packs/:path*",
+        headers: [
+          { key: "Cache-Control", value: "public, max-age=31536000, immutable" },
+          { key: "X-Robots-Tag", value: "noindex, nofollow" },
+        ],
+      },
+      {
         source: "/games/:path*",
         headers: [
           { key: "Content-Security-Policy", value: "object-src 'none'; base-uri 'self'; frame-ancestors 'self'; form-action 'self'" },

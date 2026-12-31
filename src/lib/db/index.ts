@@ -40,6 +40,8 @@ const DATA_DIR =
 const DB_FILE_PATH = path.join(DATA_DIR, "law_basic_db.json");
 
 const RAW_DATABASE_URL =
+  process.env.STORAGE_DATABASE_URL ||
+  process.env.STORAGE_POSTGRES_URL ||
   process.env.DATABASE_URL ||
   process.env.POSTGRES_URL ||
   process.env.POSTGRES_URL_NON_POOLING ||
@@ -424,8 +426,46 @@ async function migrateDatabase(pool:Pool,schemaPath:string) {
   );
   await pool.query(
     `INSERT INTO class_group_settings (class_name, group_count, locked, member_classes, updated_at)
-     VALUES ('245311A', 6, FALSE, '["KTYS K50", "PHCN K52", "TL K52"]'::jsonb, NOW())
+     VALUES ('245311A', 10, FALSE, '["KTYS K50", "PHCN K52", "TL K52"]'::jsonb, NOW())
      ON CONFLICT (class_name) DO NOTHING`
+  );
+  await pool.query(
+    `UPDATE lessons SET slide_count = jsonb_array_length(slides)
+     WHERE slide_count = 0 AND jsonb_typeof(slides) = 'array'`
+  );
+  await pool.query(
+    `UPDATE lessons SET max_attempts = 3 WHERE type = 'youtube' AND max_attempts < 3`
+  );
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS justice_arena_rooms (
+      room_code TEXT PRIMARY KEY,
+      owner_id TEXT NOT NULL,
+      cohort TEXT NOT NULL DEFAULT '245311A',
+      state_json JSONB NOT NULL,
+      status TEXT NOT NULL DEFAULT 'lobby',
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      expires_at TIMESTAMPTZ NOT NULL DEFAULT (NOW() + INTERVAL '6 hours')
+    )
+  `);
+  await pool.query(
+    `CREATE INDEX IF NOT EXISTS idx_justice_arena_rooms_updated ON justice_arena_rooms (updated_at DESC)`
+  );
+  await pool.query(
+    `CREATE INDEX IF NOT EXISTS idx_users_lower_email ON users (LOWER(email))`
+  );
+  await pool.query(
+    `CREATE INDEX IF NOT EXISTS idx_users_last_seen_at ON users (last_seen_at DESC)`
+  );
+  const defaultSheetUrl =
+    process.env.GOOGLE_SHEET_WEBHOOK_URL ||
+    "https://script.google.com/macros/s/AKfycbzaStTuJhuc3YTCmPQkKm7XCZSsBe4ZtlsRcA2LydMsggoT3IW4TvuMGFt_mEW_ujZo1A/exec";
+  await pool.query(
+    `INSERT INTO system_settings (id, google_sheet_webhook_url, google_sheet_auto_sync, course_name, academic_year, semester, default_penalty_points, default_question_time_seconds)
+     VALUES (1, $1, TRUE, 'Pháp luật Đại cương', '2026 - 2027', 'Học kỳ 1', 2, 8)
+     ON CONFLICT (id) DO UPDATE SET
+       google_sheet_webhook_url = CASE WHEN COALESCE(system_settings.google_sheet_webhook_url, '') = '' THEN EXCLUDED.google_sheet_webhook_url ELSE system_settings.google_sheet_webhook_url END,
+       google_sheet_auto_sync = CASE WHEN COALESCE(system_settings.google_sheet_webhook_url, '') = '' THEN TRUE ELSE system_settings.google_sheet_auto_sync END`,
+    [defaultSheetUrl]
   );
   // Auto-backfill existing student classes into classrooms table without touching any existing rows
   const existingClasses = await pool.query(
@@ -2908,7 +2948,7 @@ export const db = {
   async listClassGroupConfigs(): Promise<ClassGroupConfig[]> {
     const default245311A: ClassGroupConfig = {
       className: "245311A",
-      groupCount: 6,
+      groupCount: 10,
       locked: false,
       memberClasses: ["KTYS K50", "PHCN K52", "TL K52"],
       updatedAt: new Date().toISOString(),

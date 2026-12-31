@@ -1,7 +1,8 @@
 import { DEFAULT_STUDENT_PASSWORD, hashPassword, STUDENT_EMAIL_SUFFIX } from "./security";
 import { OFFICIAL_CTUMP_ROSTER } from "./official-roster";
+import officialCurriculum from "./official-curriculum-seed.json";
 import seedHashes from "./seed-hashes.json";
-import type { DatabaseSchema, User } from "./types";
+import type { DatabaseSchema, Lesson, Question, SlideData, User } from "./types";
 
 const precomputedHashes = seedHashes as {
   lecturer: string;
@@ -44,502 +45,102 @@ export function createInitialSeedData(): DatabaseSchema {
     lastSeenAt: null,
   }));
 
+  const officialSlideLessons: Lesson[] = (
+    officialCurriculum.slideDecks as Array<{
+      id: string;
+      title: string;
+      chapter: string;
+      description: string;
+      pptxFileName: string;
+      slides: SlideData[];
+    }>
+  ).map((d) => ({
+    id: d.id,
+    title: d.title,
+    chapter: d.chapter,
+    description: d.description,
+    type: "pptx",
+    pptxFileName: d.pptxFileName,
+    slides: d.slides,
+    durationSeconds: Math.max(300, d.slides.length * 20),
+    attendancePoints: 10,
+    penaltyPoints: 2,
+    defaultTimeoutSeconds: 10,
+    maxAttempts: 3,
+    targetClass: "all",
+    published: true,
+    createdBy: "usr_lecturer_01",
+    createdAt: now,
+    updatedAt: now,
+  }));
+
+  const officialYoutubeLessons: Lesson[] = [];
+  const officialQuestions: Question[] = [];
+
+  for (const v of officialCurriculum.youtubeVideos as Array<{
+    id: string;
+    title: string;
+    chapter: string;
+    description: string;
+    youtubeUrl: string;
+    youtubeId: string;
+    durationSeconds: number;
+    defaultTimeoutSeconds: number;
+    maxAttempts: number;
+    questions: Array<{
+      id: string;
+      orderIndex: number;
+      prompt: string;
+      options: string[];
+      correctOptionIndex: number;
+      explanation: string;
+      triggerTimeSeconds: number;
+      timeLimitSeconds: number;
+      points: number;
+      penaltyPoints: number;
+    }>;
+  }>) {
+    officialYoutubeLessons.push({
+      id: v.id,
+      title: v.title,
+      chapter: v.chapter,
+      description: v.description,
+      type: "youtube",
+      youtubeUrl: v.youtubeUrl,
+      youtubeId: v.youtubeId,
+      slides: [],
+      durationSeconds: v.durationSeconds,
+      attendancePoints: 10,
+      penaltyPoints: 2,
+      defaultTimeoutSeconds: v.defaultTimeoutSeconds || 8,
+      maxAttempts: v.maxAttempts || 3,
+      targetClass: "all",
+      published: true,
+      createdBy: "usr_lecturer_01",
+      createdAt: now,
+      updatedAt: now,
+    });
+    for (const q of v.questions) {
+      officialQuestions.push({
+        id: q.id,
+        lessonId: v.id,
+        orderIndex: q.orderIndex,
+        prompt: q.prompt,
+        options: q.options,
+        correctOptionIndex: q.correctOptionIndex,
+        explanation: q.explanation,
+        triggerTimeSeconds: q.triggerTimeSeconds,
+        timeLimitSeconds: q.timeLimitSeconds,
+        points: q.points,
+        penaltyPoints: q.penaltyPoints,
+      });
+    }
+  }
+
   return {
     users: [lecturerUser, ...studentUsers],
-    lessons: [
-      {
-        id: "les_pptx_01",
-        title: "Bài 1: Những vấn đề cơ bản về Nhà nước và Pháp luật",
-        chapter: "Chương 1: Đại cương Nhà nước & Pháp luật",
-        description:
-          "Tổng quan về bản chất, đặc trưng của Nhà nước Cộng hòa XHCN Việt Nam, hệ thống quy phạm pháp luật và nguyên tắc thượng tôn Hiến pháp.",
-        type: "pptx",
-        pptxFileName: "Bai_1_Nha_nuoc_va_Phap_luat_CTUMP.pptx",
-        slides: [
-          {
-            index: 1,
-            title: "PHÁP LUẬT ĐẠI CƯƠNG — BÀI 1: NHÀ NƯỚC VÀ PHÁP LUẬT",
-            bullets: [
-              "Trường Đại học Y Dược Cần Thơ (CTUMP)",
-              "Thông điệp học phần: Thượng tôn pháp luật – Vững vàng y đức.",
-              "Mục tiêu: Hiểu bản chất Nhà nước pháp quyền XHCN Việt Nam và cấu trúc quy phạm pháp luật.",
-            ],
-            notes: "Sinh viên đọc kỹ các slide trước khi thực hiện bài kiểm tra chuyên cần cuối bài.",
-          },
-          {
-            index: 2,
-            title: "1. Khái niệm và đặc trưng cơ bản của Nhà nước",
-            bullets: [
-              "Nhà nước thiết lập quyền lực công cộng đặc biệt, có bộ máy cưỡng chế và quản lý xã hội.",
-              "Nhà nước phân chia và quản lý dân cư theo đơn vị hành chính lãnh thổ.",
-              "Nhà nước có chủ quyền quốc gia tối cao đối nội và độc lập đối ngoại.",
-              "Nhà nước ban hành pháp luật có tính bắt buộc chung và quy định, thu các loại thuế.",
-            ],
-          },
-          {
-            index: 3,
-            title: "2. Bản chất và Thuộc tính của Pháp luật",
-            bullets: [
-              "Tính quy phạm phổ biến: Là khuôn mẫu xử sự chung áp dụng cho mọi cá nhân, tổ chức.",
-              "Tính xác định chặt chẽ về mặt hình thức: Được thể hiện trong văn bản quy phạm pháp luật rõ ràng, chính xác.",
-              "Tính được đảm bảo thực hiện bằng Nhà nước: Từ tuyên truyền, giáo dục đến cưỡng chế nhà nước.",
-            ],
-          },
-          {
-            index: 4,
-            title: "3. Cấu trúc của một Quy phạm pháp luật",
-            bullets: [
-              "Giả định: Nêu rõ hoàn cảnh, điều kiện, chủ thể chịu sự tác động của quy phạm.",
-              "Quy định: Nêu rõ cách xử sự được phép, buộc phải làm hoặc bị cấm làm.",
-              "Chế tài: Nêu rõ biện pháp tác động bất lợi (hành chính, dân sự, hình sự, kỷ luật) nếu vi phạm.",
-            ],
-          },
-          {
-            index: 5,
-            title: "4. Liên hệ thực tiễn ngành Y Dược",
-            bullets: [
-              "Hiến pháp 2013 (Điều 38): Mọi người có quyền được bảo vệ, chăm sóc sức khỏe và bình đẳng trong sử dụng dịch vụ y tế.",
-              "Người hành nghề y dược vừa tuân thủ đạo đức nghề nghiệp (Y đức) vừa chịu trách nhiệm pháp lý nghiêm ngặt.",
-              "Hoàn thành xem slide để mở khóa câu hỏi chuyên cần ngay bên dưới!",
-            ],
-          },
-        ],
-        durationSeconds: 600,
-        attendancePoints: 10,
-        penaltyPoints: 2,
-        defaultTimeoutSeconds: 10,
-        published: true,
-        createdBy: "usr_lecturer_01",
-        createdAt: now,
-        updatedAt: now,
-      },
-      {
-        id: "les_yt_01",
-        title: "Video 1: Pháp luật về Khám bệnh, Chữa bệnh & Trách nhiệm Y đức",
-        chapter: "Chương 2: Pháp luật Y tế & Hành nghề",
-        description:
-          "Video bài giảng tương tác về Luật Khám bệnh, chữa bệnh 2023, quyền của người bệnh, nghĩa vụ bảo mật hồ sơ bệnh án và quy tắc ứng xử y khoa. Video sẽ tự động dừng ở 4 mốc thời gian để sinh viên trả lời câu hỏi trong 8-10 giây.",
-        type: "youtube",
-        youtubeUrl: "https://www.youtube.com/watch?v=M7lc1UVf-VE",
-        youtubeId: "M7lc1UVf-VE",
-        slides: [],
-        durationSeconds: 120,
-        attendancePoints: 10,
-        penaltyPoints: 2,
-        defaultTimeoutSeconds: 9,
-        published: true,
-        createdBy: "usr_lecturer_01",
-        createdAt: now,
-        updatedAt: now,
-      },
-      {
-        id: "les_pptx_02",
-        title: "Bài 2: Vi phạm pháp luật và Trách nhiệm pháp lý trong Y tế",
-        chapter: "Chương 3: Vi phạm pháp luật & Trách nhiệm pháp lý",
-        description:
-          "Phân tích 4 dấu hiệu cấu thành vi phạm pháp luật, các hình thức lỗi (cố ý, vô ý) và 4 loại trách nhiệm pháp lý thường gặp trong thực hành lâm sàng.",
-        type: "pptx",
-        pptxFileName: "Bai_2_Vi_pham_va_Trach_nhiem_phap_ly_CTUMP.pptx",
-        slides: [
-          {
-            index: 1,
-            title: "BÀI 2: VI PHẠM PHÁP LUẬT & TRÁCH NHIỆM PHÁP LÝ",
-            bullets: [
-              "Học phần: Pháp luật Đại cương – Trường Đại học Y Dược Cần Thơ",
-              "Phân biệt hành vi vi phạm pháp luật với vi phạm đạo đức thông thường.",
-              "Nhận diện rủi ro pháp lý trong kê đơn, cấp phát thuốc và phẫu thuật.",
-            ],
-          },
-          {
-            index: 2,
-            title: "1. Bốn dấu hiệu của Vi phạm pháp luật",
-            bullets: [
-              "Là hành vi xác định của con người (hành động hoặc không hành động).",
-              "Có tính trái pháp luật, xâm hại các quan hệ xã hội được pháp luật bảo vệ.",
-              "Có lỗi của chủ thể thực hiện hành vi (lỗi cố ý hoặc lỗi vô ý).",
-              "Do chủ thể có năng lực trách nhiệm pháp lý thực hiện.",
-            ],
-          },
-          {
-            index: 3,
-            title: "2. Bốn loại Trách nhiệm pháp lý cơ bản",
-            bullets: [
-              "Trách nhiệm hình sự: Nghiêm khắc nhất, do Tòa án áp dụng với hành vi phạm tội.",
-              "Trách nhiệm hành chính: Do cơ quan quản lý nhà nước áp dụng (phạt tiền, tước giấy phép hành nghề).",
-              "Trách nhiệm dân sự: Bồi thường thiệt hại về sức khỏe, tính mạng, tinh thần cho người bệnh.",
-              "Trách nhiệm kỷ luật: Do cơ sở y tế/cơ quan quản lý áp dụng (khiển trách, cảnh cáo, buộc thôi việc).",
-            ],
-          },
-          {
-            index: 4,
-            title: "3. Ý nghĩa đối với sinh viên Y Dược CTUMP",
-            bullets: [
-              "Nắm vững quy trình chuyên môn giúp bảo vệ cả người bệnh và bản thân người hành nghề.",
-              "Tuân thủ hồ sơ bệnh án trung thực, minh bạch và giải thích rõ ràng (Informed Consent).",
-            ],
-          },
-        ],
-        durationSeconds: 480,
-        attendancePoints: 10,
-        penaltyPoints: 2,
-        defaultTimeoutSeconds: 10,
-        published: true,
-        createdBy: "usr_lecturer_01",
-        createdAt: now,
-        updatedAt: now,
-      },
-      {
-        id: "les_yt_02",
-        title: "Video 2: Luật Phòng chống tham nhũng & Đạo đức công vụ ngành Y",
-        chapter: "Chương 4: Pháp luật về Phòng chống tham nhũng",
-        description:
-          "Tìm hiểu các hành vi bị nghiêm cấm, minh bạch trong đấu thầu thuốc/vật tư y tế và trách nhiệm của công dân, sinh viên y khoa. Bao gồm 5 câu hỏi dừng tự động theo mốc thời gian.",
-        type: "youtube",
-        youtubeUrl: "https://www.youtube.com/watch?v=aqz-KE-bpKQ",
-        youtubeId: "aqz-KE-bpKQ",
-        slides: [],
-        durationSeconds: 150,
-        attendancePoints: 10,
-        penaltyPoints: 2,
-        defaultTimeoutSeconds: 8,
-        published: true,
-        createdBy: "usr_lecturer_01",
-        createdAt: now,
-        updatedAt: now,
-      },
-    ],
-    questions: [
-      // Questions for PPTX Lesson 1 (4 questions)
-      {
-        id: "q_pptx1_1",
-        lessonId: "les_pptx_01",
-        orderIndex: 1,
-        prompt: "Đâu KHÔNG phải là đặc trưng cơ bản của Nhà nước?",
-        options: [
-          "Thiết lập quyền lực công cộng đặc biệt",
-          "Quản lý dân cư theo đơn vị hành chính lãnh thổ",
-          "Chỉ áp dụng quy tắc cho hội viên tự nguyện đăng ký",
-          "Ban hành pháp luật và quy định, thu các loại thuế",
-        ],
-        correctOptionIndex: 2,
-        explanation:
-          "Pháp luật và quyền lực Nhà nước có tính bắt buộc chung với mọi cá nhân, tổ chức trong lãnh thổ, không chỉ hội viên tự nguyện.",
-        triggerTimeSeconds: null,
-        timeLimitSeconds: 10,
-        points: 2.5,
-        penaltyPoints: 2,
-      },
-      {
-        id: "q_pptx1_2",
-        lessonId: "les_pptx_01",
-        orderIndex: 2,
-        prompt: "Cấu trúc đầy đủ của một quy phạm pháp luật gồm những bộ phận nào?",
-        options: [
-          "Giả định – Quy định – Chế tài",
-          "Mở đầu – Nội dung – Kết luận",
-          "Khái niệm – Nguyên tắc – Hình phạt",
-          "Chủ thể – Khách thể – Nội dung",
-        ],
-        correctOptionIndex: 0,
-        explanation:
-          "Một quy phạm pháp luật tiêu chuẩn gồm 3 bộ phận: Giả định, Quy định và Chế tài.",
-        triggerTimeSeconds: null,
-        timeLimitSeconds: 10,
-        points: 2.5,
-        penaltyPoints: 2,
-      },
-      {
-        id: "q_pptx1_3",
-        lessonId: "les_pptx_01",
-        orderIndex: 3,
-        prompt: "Văn bản quy phạm pháp luật có hiệu lực pháp lý cao nhất tại Việt Nam là gì?",
-        options: [
-          "Nghị định của Chính phủ",
-          "Hiến pháp",
-          "Thông tư của Bộ Y tế",
-          "Quyết định của Chủ tịch nước",
-        ],
-        correctOptionIndex: 1,
-        explanation:
-          "Hiến pháp là đạo luật cơ bản có hiệu lực pháp lý cao nhất trong hệ thống pháp luật Việt Nam.",
-        triggerTimeSeconds: null,
-        timeLimitSeconds: 10,
-        points: 2.5,
-        penaltyPoints: 2,
-      },
-      {
-        id: "q_pptx1_4",
-        lessonId: "les_pptx_01",
-        orderIndex: 4,
-        prompt: "Điều 38 Hiến pháp năm 2013 quy định về quyền cơ bản nào của công dân?",
-        options: [
-          "Quyền tự do kinh doanh",
-          "Quyền được bảo vệ, chăm sóc sức khỏe",
-          "Quyền bầu cử và ứng cử",
-          "Quyền sở hữu tư nhân",
-        ],
-        correctOptionIndex: 1,
-        explanation:
-          "Điều 38 Hiến pháp 2013 khẳng định mọi người có quyền được bảo vệ, chăm sóc sức khỏe và bình đẳng trong sử dụng các dịch vụ y tế.",
-        triggerTimeSeconds: null,
-        timeLimitSeconds: 10,
-        points: 2.5,
-        penaltyPoints: 2,
-      },
-
-      // Questions for YouTube Video 1 (4 timed checkpoints: 12s, 28s, 45s, 65s)
-      {
-        id: "q_yt1_1",
-        lessonId: "les_yt_01",
-        orderIndex: 1,
-        prompt: "Theo Luật Khám bệnh, chữa bệnh, nguyên tắc hàng đầu khi cấp cứu người bệnh là gì?",
-        options: [
-          "Ưu tiên cấp cứu kịp thời, tôn trọng và bảo vệ tính mạng người bệnh",
-          "Yêu cầu nộp đủ viện phí rồi mới tiến hành sơ cứu",
-          "Chỉ tiếp nhận khi có đầy đủ giấy chuyển tuyến",
-          "Chờ hội chẩn hành chính trước khi cấp cứu",
-        ],
-        correctOptionIndex: 0,
-        explanation:
-          "Cấp cứu người bệnh luôn là ưu tiên tối thượng, không phân biệt đối xử hay điều kiện tài chính ban đầu.",
-        triggerTimeSeconds: 12,
-        timeLimitSeconds: 9,
-        points: 2.5,
-        penaltyPoints: 2,
-      },
-      {
-        id: "q_yt1_2",
-        lessonId: "les_yt_01",
-        orderIndex: 2,
-        prompt: "Thông tin trong hồ sơ bệnh án của người bệnh cần được xử lý như thế nào?",
-        options: [
-          "Có thể chia sẻ công khai trên mạng xã hội để trao đổi chuyên môn",
-          "Phải giữ bí mật, chỉ cung cấp khi có sự đồng ý hoặc theo quy định pháp luật",
-          "Chỉ cần bảo mật đối với người bệnh điều trị nội trú",
-          "Được tự do cung cấp cho bên thứ ba khi được yêu cầu bằng miệng",
-        ],
-        correctOptionIndex: 1,
-        explanation:
-          "Người bệnh có quyền được giữ bí mật thông tin về tình trạng sức khỏe và đời tư được ghi trong hồ sơ bệnh án.",
-        triggerTimeSeconds: 28,
-        timeLimitSeconds: 9,
-        points: 2.5,
-        penaltyPoints: 2,
-      },
-      {
-        id: "q_yt1_3",
-        lessonId: "les_yt_01",
-        orderIndex: 3,
-        prompt: "Hành vi nào sau đây bị nghiêm cấm trong hoạt động khám bệnh, chữa bệnh?",
-        options: [
-          "Giải thích rõ tình trạng bệnh và phác đồ điều trị cho người bệnh",
-          "Hội chẩn chuyên môn khi gặp ca bệnh khó",
-          "Kê đơn thuốc vì mục đích trục lợi, không đúng chỉ định chuyên môn",
-          "Cập nhật kiến thức y khoa liên tục",
-        ],
-        correctOptionIndex: 2,
-        explanation:
-          "Pháp luật nghiêm cấm hành vi lạm dụng nghề nghiệp, kê đơn hoặc chỉ định kỹ thuật vì mục đích trục lợi.",
-        triggerTimeSeconds: 45,
-        timeLimitSeconds: 8,
-        points: 2.5,
-        penaltyPoints: 2,
-      },
-      {
-        id: "q_yt1_4",
-        lessonId: "les_yt_01",
-        orderIndex: 4,
-        prompt: "Khái niệm 'Đồng ý sau khi được giải thích' (Informed Consent) thể hiện quyền gì của người bệnh?",
-        options: [
-          "Quyền được thông tin đầy đủ và lựa chọn, đồng ý hoặc từ chối phương pháp điều trị",
-          "Quyền tự ý thay đổi đơn thuốc mà không cần bác sĩ",
-          "Quyền miễn toàn bộ chi phí khám chữa bệnh",
-          "Quyền yêu cầu giữ kín danh tính với cơ sở y tế",
-        ],
-        correctOptionIndex: 0,
-        explanation:
-          "Người bệnh có quyền được tư vấn, giải thích rõ lợi ích/nguy cơ để tự quyết định đồng ý tham gia can thiệp y khoa.",
-        triggerTimeSeconds: 65,
-        timeLimitSeconds: 9,
-        points: 2.5,
-        penaltyPoints: 2,
-      },
-
-      // Questions for PPTX Lesson 2 (4 questions)
-      {
-        id: "q_pptx2_1",
-        lessonId: "les_pptx_02",
-        orderIndex: 1,
-        prompt: "Yếu tố nào sau đây KHÔNG thuộc 4 dấu hiệu cơ bản của vi phạm pháp luật?",
-        options: [
-          "Là hành vi xác định của con người",
-          "Có tính trái pháp luật",
-          "Chỉ cần có suy nghĩ trong đầu chưa biểu hiện ra bên ngoài",
-          "Có lỗi của chủ thể có năng lực trách nhiệm pháp lý",
-        ],
-        correctOptionIndex: 2,
-        explanation:
-          "Pháp luật chỉ điều chỉnh hành vi thực tế biểu hiện ra bên ngoài, không xử phạt suy nghĩ thuần túy.",
-        triggerTimeSeconds: null,
-        timeLimitSeconds: 10,
-        points: 2.5,
-        penaltyPoints: 2,
-      },
-      {
-        id: "q_pptx2_2",
-        lessonId: "les_pptx_02",
-        orderIndex: 2,
-        prompt: "Loại trách nhiệm pháp lý nào có chế tài nghiêm khắc nhất và chỉ do Tòa án áp dụng?",
-        options: [
-          "Trách nhiệm kỷ luật",
-          "Trách nhiệm hành chính",
-          "Trách nhiệm dân sự",
-          "Trách nhiệm hình sự",
-        ],
-        correctOptionIndex: 3,
-        explanation:
-          "Trách nhiệm hình sự áp dụng cho người phạm tội với hình phạt nghiêm khắc nhất và chỉ do Tòa án tuyên phạt.",
-        triggerTimeSeconds: null,
-        timeLimitSeconds: 10,
-        points: 2.5,
-        penaltyPoints: 2,
-      },
-      {
-        id: "q_pptx2_3",
-        lessonId: "les_pptx_02",
-        orderIndex: 3,
-        prompt: "Việc một cơ sở y tế bồi thường chi phí điều trị và tổn thất tinh thần do sai sót chuyên môn thuộc loại trách nhiệm nào?",
-        options: [
-          "Trách nhiệm dân sự",
-          "Trách nhiệm hình sự",
-          "Trách nhiệm kỷ luật Đảng",
-          "Trách nhiệm chính trị",
-        ],
-        correctOptionIndex: 0,
-        explanation:
-          "Bồi thường thiệt hại ngoài hợp đồng về sức khỏe, tính mạng, tinh thần thuộc trách nhiệm dân sự.",
-        triggerTimeSeconds: null,
-        timeLimitSeconds: 10,
-        points: 2.5,
-        penaltyPoints: 2,
-      },
-      {
-        id: "q_pptx2_4",
-        lessonId: "les_pptx_02",
-        orderIndex: 4,
-        prompt: "Khi người hành nghề y vô ý do cẩu thả dẫn đến sai sót chuyên môn, yếu tố lỗi thuộc loại nào?",
-        options: [
-          "Lỗi cố ý trực tiếp",
-          "Lỗi vô ý do cẩu thả",
-          "Không có lỗi",
-          "Sự kiện bất khả kháng",
-        ],
-        correctOptionIndex: 1,
-        explanation:
-          "Vô ý do cẩu thả xảy ra khi chủ thể không thấy trước hậu quả nguy hiểm dù phải thấy trước và có thể thấy trước.",
-        triggerTimeSeconds: null,
-        timeLimitSeconds: 10,
-        points: 2.5,
-        penaltyPoints: 2,
-      },
-
-      // Questions for YouTube Video 2 (5 timed checkpoints: 10s, 24s, 40s, 58s, 78s)
-      {
-        id: "q_yt2_1",
-        lessonId: "les_yt_02",
-        orderIndex: 1,
-        prompt: "Mục tiêu cốt lõi của pháp luật về phòng, chống tham nhũng là gì?",
-        options: [
-          "Phòng ngừa, phát hiện, xử lý hành vi tham nhũng và bảo vệ lợi ích công cộng",
-          "Chỉ xử phạt khi có thiệt hại trên 1 tỷ đồng",
-          "Chỉ áp dụng cho doanh nghiệp tư nhân",
-          "Thay thế hoàn toàn Bộ luật Dân sự",
-        ],
-        correctOptionIndex: 0,
-        explanation:
-          "Luật Phòng, chống tham nhũng hướng đến phòng ngừa là chính, kết hợp phát hiện và xử lý nghiêm minh.",
-        triggerTimeSeconds: 10,
-        timeLimitSeconds: 8,
-        points: 2,
-        penaltyPoints: 2,
-      },
-      {
-        id: "q_yt2_2",
-        lessonId: "les_yt_02",
-        orderIndex: 2,
-        prompt: "Công khai, minh bạch trong mua sắm thuốc và trang thiết bị y tế nhằm mục đích gì?",
-        options: [
-          "Kéo dài thời gian đấu thầu",
-          "Ngăn ngừa tiêu cực, lợi ích nhóm và đảm bảo chất lượng điều trị cho người bệnh",
-          "Giảm số lượng nhà cung cấp hợp pháp",
-          "Hạn chế kiểm tra của cơ quan chức năng",
-        ],
-        correctOptionIndex: 1,
-        explanation:
-          "Công khai minh bạch là biện pháp phòng ngừa tham nhũng hàng đầu trong quản lý tài chính và đấu thầu y tế.",
-        triggerTimeSeconds: 24,
-        timeLimitSeconds: 8,
-        points: 2,
-        penaltyPoints: 2,
-      },
-      {
-        id: "q_yt2_3",
-        lessonId: "les_yt_02",
-        orderIndex: 3,
-        prompt: "Sinh viên Y Dược cần rèn luyện phẩm chất gì theo tinh thần 'Thượng tôn pháp luật – Vững vàng y đức'?",
-        options: [
-          "Trung thực trong học tập, nghiên cứu, tuân thủ pháp luật và tận tâm với người bệnh",
-          "Chỉ cần giỏi chuyên môn, không cần tìm hiểu pháp luật",
-          "Ưu tiên lợi ích cá nhân trong mọi tình huống",
-          "Chỉ tuân thủ quy định khi có thanh tra",
-        ],
-        correctOptionIndex: 0,
-        explanation:
-          "Kiến thức pháp luật vững chắc song hành với y đức chuẩn mực tạo nên người thầy thuốc toàn diện.",
-        triggerTimeSeconds: 40,
-        timeLimitSeconds: 8,
-        points: 2,
-        penaltyPoints: 2,
-      },
-      {
-        id: "q_yt2_4",
-        lessonId: "les_yt_02",
-        orderIndex: 4,
-        prompt: "Xung đột lợi ích trong hoạt động công vụ y tế xảy ra khi nào?",
-        options: [
-          "Khi lợi ích cá nhân có thể tác động không đúng đắn đến tính khách quan của quyết định chuyên môn",
-          "Khi bác sĩ tham gia hội thảo khoa học quốc tế",
-          "Khi bệnh viện nâng cấp phần mềm bệnh án điện tử",
-          "Khi sinh viên thực tập theo phân công của nhà trường",
-        ],
-        correctOptionIndex: 0,
-        explanation:
-          "Kiểm soát xung đột lợi ích giúp giữ vững tính công minh, khách quan trong chuyên môn và quản lý.",
-        triggerTimeSeconds: 58,
-        timeLimitSeconds: 8,
-        points: 2,
-        penaltyPoints: 2,
-      },
-      {
-        id: "q_yt2_5",
-        lessonId: "les_yt_02",
-        orderIndex: 5,
-        prompt: "Người tố cáo hành vi tham nhũng trung thực, đúng quy định được pháp luật đối xử như thế nào?",
-        options: [
-          "Được bảo vệ bí mật thông tin, tính mạng, vị trí công tác và khen thưởng theo quy định",
-          "Phải tự chịu toàn bộ rủi ro mà không được bảo vệ",
-          "Không được pháp luật công nhận nếu là sinh viên",
-          "Bị hạn chế quyền khiếu nại về sau",
-        ],
-        correctOptionIndex: 0,
-        explanation:
-          "Nhà nước có cơ chế bảo vệ nghiêm ngặt đối với người phản ánh, tố cáo hành vi tham nhũng trung thực.",
-        triggerTimeSeconds: 78,
-        timeLimitSeconds: 8,
-        points: 2,
-        penaltyPoints: 2,
-      },
-    ],
+    lessons: [...officialYoutubeLessons, ...officialSlideLessons],
+    questions: officialQuestions,
     attempts: [],
     progress: [],
     qna: [],
@@ -747,8 +348,8 @@ export function createInitialSeedData(): DatabaseSchema {
       },
     ],
     settings: {
-      googleSheetWebhookUrl: process.env.GOOGLE_SHEET_WEBHOOK_URL || "",
-      googleSheetAutoSync: false,
+      googleSheetWebhookUrl: process.env.GOOGLE_SHEET_WEBHOOK_URL || "https://script.google.com/macros/s/AKfycbzaStTuJhuc3YTCmPQkKm7XCZSsBe4ZtlsRcA2LydMsggoT3IW4TvuMGFt_mEW_ujZo1A/exec",
+      googleSheetAutoSync: true,
       lastSheetSyncAt: null,
       courseName: "Pháp luật Đại cương",
       academicYear: "2026 - 2027",
