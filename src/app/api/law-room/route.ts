@@ -1026,6 +1026,14 @@ export async function POST(req: Request) {
 
     const pool = getPgPool();
     ready ??= (async () => {
+      // Lock-free fast check first: avoid running ALTER TABLE DDL locks on every serverless cold start!
+      const chk = await pool.query(
+        `SELECT 1 FROM information_schema.columns
+         WHERE table_schema = 'public' AND table_name = 'law_rounds' AND column_name = 'team_mode'
+         LIMIT 1`
+      );
+      if (chk.rowCount && chk.rowCount > 0) return;
+
       const p = await pool.connect();
       try {
         await p.query("BEGIN");

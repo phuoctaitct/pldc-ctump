@@ -66,7 +66,7 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "Chỉ giảng viên được phép đồng bộ." }, { status: 403 });
     }
     const body = await request.json().catch(() => ({}));
-    const result = await pushAttendanceToGoogleSheet(body.webhookUrl);
+    const result = await pushAttendanceToGoogleSheet(body.webhookUrl, { force: true });
     return NextResponse.json(result);
   } catch (err) {
     console.error("[POST /api/lecturer/google-sheet]", err);

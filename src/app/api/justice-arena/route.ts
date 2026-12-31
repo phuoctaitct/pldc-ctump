@@ -74,6 +74,11 @@ const memRooms: Map<string, StoredRoom> =
 
 async function ensureRoomsTable() {
   if (!USE_PG || globalForJA.__jaTableReady) return;
+  const chk = await pgQuery(`SELECT to_regclass('public.justice_arena_rooms') AS tbl`);
+  if (chk.rows[0]?.tbl) {
+    globalForJA.__jaTableReady = true;
+    return;
+  }
   await pgQuery(`
     CREATE TABLE IF NOT EXISTS justice_arena_rooms (
       room_code TEXT PRIMARY KEY,

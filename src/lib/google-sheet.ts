@@ -134,12 +134,32 @@ export async function buildAttendanceReport(): Promise<{
   };
 }
 
-export async function pushAttendanceToGoogleSheet(customWebhookUrl?: string): Promise<{
+let lastAutoSheetSyncMs = 0;
+const AUTO_SHEET_SYNC_COOLDOWN_MS = 60 * 1000;
+
+export async function pushAttendanceToGoogleSheet(
+  customWebhookUrl?: string,
+  options?: { force?: boolean }
+): Promise<{
   ok: boolean;
   message: string;
   syncedCount: number;
   syncedAt: string;
+  throttled?: boolean;
 }> {
+  const isManual = Boolean(customWebhookUrl || options?.force);
+  const nowMs = Date.now();
+  if (!isManual && nowMs - lastAutoSheetSyncMs < AUTO_SHEET_SYNC_COOLDOWN_MS) {
+    return {
+      ok: true,
+      message: "Đồng bộ tự động vừa chạy gần đây (tạm gộp trong 60 giây để giảm tải CSDL).",
+      syncedCount: 0,
+      syncedAt: new Date(lastAutoSheetSyncMs).toISOString(),
+      throttled: true,
+    };
+  }
+  lastAutoSheetSyncMs = nowMs;
+
   const settings = await db.getSettings();
   const webhookUrl = (customWebhookUrl || settings.googleSheetWebhookUrl || "").trim();
   if (!webhookUrl) {

@@ -16,8 +16,8 @@ interface LessonMediaCacheEntry {
   cachedAt: number;
 }
 
-const MAX_MEDIA_CACHE = 8;
-const MEDIA_CACHE_TTL_MS = 15 * 60 * 1000;
+const MAX_MEDIA_CACHE = 20;
+const MEDIA_CACHE_TTL_MS = 4 * 60 * 60 * 1000;
 const mediaCacheMap = new Map<string, LessonMediaCacheEntry>();
 const inFlightLessonLoads = new Map<string, Promise<import("@/lib/types").Lesson | null>>();
 
@@ -57,8 +57,8 @@ function imageReply(uri?: string) {
     headers: {
       "Content-Type": match[1],
       "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox",
-      // Browser caches immutable versioned slide images for 1 hour so flipping slides NEVER re-hits Supabase!
-      "Cache-Control": "private, max-age=3600, immutable",
+      // Browser caches immutable versioned slide images for 24 hours so flipping slides NEVER re-hits Supabase!
+      "Cache-Control": "private, max-age=86400, immutable",
       "X-Content-Type-Options": "nosniff",
     },
   });
@@ -116,25 +116,30 @@ export async function GET(
       }
     }
 
-    // Reuse cached prepared slides on metadata check (avoids pulling 25MB TOAST slides on every student open!)
-    let lesson: import("@/lib/types").Lesson | null = null;
-    if (cached) {
-      const meta = (await db.lessonHeaders(true, id))[0];
-      if (meta && meta.updatedAt === cached.stamp) {
-        lesson = { ...meta, slides: cached.preparedSlides };
-      }
-    }
-    if (!lesson) {
-      lesson = await loadLessonDeduplicated(id);
-    }
-    if (!lesson || (!lesson.published && user.role !== "lecturer")) {
+    // Always check lightweight metadata first (ZERO TOAST `slides` read!):
+    // - YouTube lessons have NO slides -> never query `lessons.slides` at all!
+    // - PPTX lessons reuse warm RAM cache when `updatedAt` matches!
+    const meta = (await db.lessonHeaders(true, id))[0];
+    if (!meta || (!meta.published && user.role !== "lecturer")) {
       return NextResponse.json({ error: "Không tìm thấy bài giảng." }, { status: 404 });
     }
-    if (user.role === "student" && !isAllowedForClass(lesson.targetClass, user.className)) {
+    if (user.role === "student" && !isAllowedForClass(meta.targetClass, user.className)) {
       return NextResponse.json(
         { error: "Bài giảng này thuộc lớp học khác — bạn không có quyền truy cập." },
         { status: 403 }
       );
+    }
+
+    let lesson: import("@/lib/types").Lesson | null = null;
+    if (meta.type === "youtube") {
+      lesson = { ...meta, slides: [] };
+    } else if (cached && meta.updatedAt === cached.stamp) {
+      lesson = { ...meta, slides: cached.preparedSlides };
+    } else {
+      lesson = await loadLessonDeduplicated(id);
+    }
+    if (!lesson || (!lesson.published && user.role !== "lecturer")) {
+      return NextResponse.json({ error: "Không tìm thấy bài giảng." }, { status: 404 });
     }
 
     // Enforce start & end schedule deadlines for students

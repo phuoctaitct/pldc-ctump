@@ -99,6 +99,8 @@ export function getPgPool(): Pool {
       max: 2,
       idleTimeoutMillis: 10000,
       connectionTimeoutMillis: 10000,
+      statement_timeout: 12000,
+      idle_in_transaction_session_timeout: 15000,
       keepAlive: true,
       allowExitOnIdle: true,
       ssl:
